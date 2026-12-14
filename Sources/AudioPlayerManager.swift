@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaPlayer
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 

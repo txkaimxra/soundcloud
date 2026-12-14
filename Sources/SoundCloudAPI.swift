@@ -385,7 +385,12 @@ final class SoundCloudAPI: ObservableObject {
                 requiresAuth: true
             )
         } catch SoundCloudAPIError.notFound(_) {
-            let uid = currentUser?.id ?? (try await fetchCurrentUser().id)
+            let uid: Int
+            if let existingID = currentUser?.id {
+                uid = existingID
+            } else {
+                uid = try await fetchCurrentUser().id
+            }
             response = try await requestJSON(
                 path: "/stream/users/\(uid)",
                 query: [
