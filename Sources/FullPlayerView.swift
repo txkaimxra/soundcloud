@@ -7,8 +7,15 @@ import UIKit
 
 enum PlayerCenterMode: Equatable {
     case artwork
-    case comments
+    case lyricsAndComments
     case queue
+}
+
+enum LyricsOrCommentsTab: String, CaseIterable, Identifiable {
+    case lyrics = "Текст"
+    case comments = "Комментарии"
+
+    var id: String { rawValue }
 }
 
 struct FullPlayerView: View {
@@ -23,97 +30,136 @@ struct FullPlayerView: View {
     @Namespace private var morphNS
 
     @State private var centerMode: PlayerCenterMode = .artwork
-    @State private var isScrubbingBar: Bool = false
-    @State private var scrubFraction: Double = 0
-    @State private var isDraggingVolume: Bool = false
+    @State private var lyricsTab: LyricsOrCommentsTab = .lyrics
+
     @State private var showSleepTimerDialog: Bool = false
     @State private var showEqualizerSheet: Bool = false
     @State private var selectedArtistForSheet: SCUser?
-    @State private var likeBounce: Bool = false
+    @State private var shareSheetItem: ShareSheetItem?
+
+    // Интерактивный свайп закрытия плеера с учётом скорости (velocity)
     @State private var dismissDragOffset: CGFloat = 0
 
-    // Комментарии SoundCloud с таймкодами
+    // Горизонтальный свайп по обложке для смены трека
+    @State private var coverSwipeOffset: CGFloat = 0
+    @State private var coverTransitionScale: CGFloat = 1.0
+
+    // Отложенная фоновая загрузка комментариев, текстов и волны (~0.25с после открытия)
     @State private var comments: [SCComment] = []
     @State private var isLoadingComments: Bool = false
     @State private var loadedCommentsTrackID: Int?
+
+    @State private var cachedLyrics: CachedLyrics?
+    @State private var isLoadingLyrics: Bool = false
+    @State private var loadedLyricsTrackID: Int?
+    @State private var showManualLyricsSearch: Bool = false
+    @State private var manualLyricsQuery: String = ""
+
+    @State private var waveformBars: [CGFloat]?
+    @State private var loadedWaveformTrackID: Int?
+    @State private var deferredAuxTask: Task<Void, Never>?
+
+    // Анимация иконок громкости при rubber-band overshoot
+    @State private var minSpeakerBounce: Int = 0
+    @State private var maxSpeakerBounce: Int = 0
 
     var body: some View {
         GeometryReader { geo in
             let safeTop = geo.safeAreaInsets.top
             let safeBottom = geo.safeAreaInsets.bottom
             let artworkSide = min(geo.size.width - 48, geo.size.height * 0.43)
+            let isFullBleed = (centerMode == .artwork && theme.artworkStyle == .fullBleed)
 
             ZStack(alignment: .top) {
-                // Живой насыщенный размытый меш-фон из 4 цветов обложки
+                // Живой насыщенный MeshGradient-фон с плавным кроссфейдом 0.8s
                 AnimatedMeshPlayerBackground(
                     palette: player.currentPalette,
                     isPlaying: player.isPlaying
                 )
                 .ignoresSafeArea()
 
-                // Скрытый мост MPVolumeView для управления аппаратной громкостью iPhone
+                // Режим Full-Bleed: обложка на весь верх, плавно растворяющаяся в фон
+                if isFullBleed {
+                    fullBleedBackdrop(width: geo.size.width, height: geo.size.height * 0.56)
+                        .ignoresSafeArea(edges: .top)
+                        .transition(.opacity)
+                }
+
+                // Скрытый мост MPVolumeView для аппаратной громкости
                 HiddenSystemVolumeBridge(controller: volumeController)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
                     .allowsHitTesting(false)
 
                 VStack(spacing: 0) {
-                    // Нативный верхний граббер по центру под safeArea (без chevron.down и без заголовка)
+                    // Нативный верхний граббер (38x5pt, white 0.38) с отступом под safeArea
                     grabberHandle
                         .padding(.top, max(10, safeTop + 4))
-                        .padding(.bottom, centerMode == .artwork ? 10 : 8)
+                        .padding(.bottom, centerMode == .artwork ? 8 : 8)
 
                     if centerMode == .artwork {
-                        // РЕЖИМ 1: Основной полноэкранный вид Apple Music
-                        Spacer(minLength: 4)
-
-                        artworkHeroSection(side: artworkSide)
-                            .padding(.horizontal, 24)
-
-                        Spacer(minLength: 16)
+                        if isFullBleed {
+                            // Пространство для Full-Bleed обложки с тем же свайпом трека влево/вправо
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: max(180, geo.size.height * 0.36))
+                                .contentShape(Rectangle())
+                                .gesture(artworkHorizontalSwipeGesture)
+                        } else {
+                            Spacer(minLength: 4)
+                            artworkHeroSection(side: artworkSide)
+                                .padding(.horizontal, 24)
+                            Spacer(minLength: 14)
+                        }
 
                         titleAndActionsRow
                             .padding(.horizontal, 24)
 
-                        elasticProgressScrubber
-                            .padding(.horizontal, 24)
-                            .padding(.top, 18)
+                        // Изолированный скраббер (подписан на progressTicker, НЕ перерисовывает корень FullPlayerView)
+                        PlayerScrubberContainer(
+                            scrubberStyle: theme.scrubberStyle,
+                            waveformBars: waveformBars,
+                            combinedBadge: player.combinedQualityBadge
+                        )
+                        .padding(.horizontal, 24)
+                        .padding(.top, 16)
 
-                        Spacer(minLength: 14)
+                        Spacer(minLength: 12)
                     } else {
-                        // РЕЖИМ 2: Компактная шапка (48x48 обложка + название + кнопки) + Очередь / Комментарии
+                        // Компактная шапка (48x48 миниатюра + название + кнопки)
                         compactHeaderRow
                             .padding(.horizontal, 24)
-                            .padding(.bottom, 14)
+                            .padding(.bottom, 12)
 
                         Group {
                             if centerMode == .queue {
                                 inPlayerQueueSection
                             } else {
-                                inPlayerCommentsSection
+                                inPlayerLyricsAndCommentsSection
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
-                    // Фиксированная нижняя секция: Транспорт + Громкость + 3 нижние кнопки
+                    // Нижний блок: транспорт, эластичная громкость и 3 нижние кнопки
                     transportControlsRow
                         .padding(.horizontal, 24)
                         .padding(.top, centerMode == .artwork ? 0 : 10)
 
-                    elasticVolumeBar
+                    elasticVolumeRow
                         .padding(.horizontal, 24)
-                        .padding(.top, centerMode == .artwork ? 24 : 16)
+                        .padding(.top, centerMode == .artwork ? 22 : 14)
 
                     bottomUtilityRow
                         .padding(.horizontal, 32)
                         .padding(.top, 16)
                         .padding(.bottom, max(14, safeBottom + 6))
                 }
+                .compositingGroup()
                 .offset(y: max(0, dismissDragOffset))
 
-                // Плавающий стеклянный тост обратной связи (репост, радио, ссылка, автопропуск)
+                // Плавающий стеклянный тост обратной связи
                 if let toast = player.statusToastMessage {
                     Text(toast)
                         .font(.system(size: 13, weight: .semibold))
@@ -131,15 +177,22 @@ struct FullPlayerView: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             player.refreshOutputRouteName()
+            scheduleDeferredAuxLoads(for: player.currentTrack)
         }
-        .onChange(of: player.currentTrack?.id) { _, newID in
-            if centerMode == .comments, let id = newID {
-                Task { await loadComments(for: id, force: true) }
-            }
+        .onDisappear {
+            deferredAuxTask?.cancel()
+        }
+        .onChange(of: player.currentTrack?.id) { _, _ in
+            scheduleDeferredAuxLoads(for: player.currentTrack)
         }
         .onChange(of: centerMode) { _, newMode in
-            if newMode == .comments, let id = player.currentTrack?.id {
-                Task { await loadComments(for: id, force: false) }
+            if newMode == .lyricsAndComments, let track = player.currentTrack {
+                Task { await ensureLyricsAndCommentsLoaded(for: track) }
+            }
+        }
+        .onChange(of: theme.scrubberStyle) { _, newStyle in
+            if newStyle == .soundcloudWaveform, let track = player.currentTrack {
+                Task { await loadWaveformIfNeeded(for: track) }
             }
         }
         .confirmationDialog("Таймер сна", isPresented: $showSleepTimerDialog, titleVisibility: .visible) {
@@ -160,44 +213,127 @@ struct FullPlayerView: View {
                 PlaylistDetailView(mode: .artist(artist))
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("Готово") {
-                                selectedArtistForSheet = nil
-                            }
-                            .fontWeight(.semibold)
+                            Button("Готово") { selectedArtistForSheet = nil }
+                                .fontWeight(.semibold)
                         }
                     }
             }
             .preferredColorScheme(theme.themeMode.preferredColorScheme)
             .tint(theme.accentColor)
         }
+        .sheet(item: $shareSheetItem) { payload in
+            ActivityShareSheet(items: payload.items)
+                .ignoresSafeArea()
+        }
+        .alert("Найти текст вручную", isPresented: $showManualLyricsSearch) {
+            TextField("Исполнитель - Название трека", text: $manualLyricsQuery)
+            Button("Найти") {
+                guard let track = player.currentTrack else { return }
+                let q = manualLyricsQuery
+                Task {
+                    isLoadingLyrics = true
+                    cachedLyrics = await LyricsService.shared.searchLyricsManually(trackID: track.id, query: q)
+                    loadedLyricsTrackID = track.id
+                    isLoadingLyrics = false
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Уточните исполнителя и название трека для поиска в LRCLIB и Genius.")
+        }
     }
 
-    // MARK: - Нативный верхний Grabber (36x5pt, white 0.35) со свайпом вниз
+    // MARK: - Отложенная фоновая загрузка (0.25с после открытия плеера для чистых 120Hz)
+
+    private func scheduleDeferredAuxLoads(for track: SCTrack?) {
+        deferredAuxTask?.cancel()
+        guard let track else { return }
+
+        if loadedWaveformTrackID != track.id {
+            waveformBars = nil
+        }
+
+        deferredAuxTask = Task {
+            // Ждём ~0.25 сек, чтобы первые кадры открытия плеера прошли строго на 120fps
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+
+            if theme.scrubberStyle == .soundcloudWaveform {
+                await loadWaveformIfNeeded(for: track)
+            }
+            if centerMode == .lyricsAndComments {
+                await ensureLyricsAndCommentsLoaded(for: track)
+            }
+        }
+    }
+
+    private func loadWaveformIfNeeded(for track: SCTrack) async {
+        guard loadedWaveformTrackID != track.id else { return }
+        guard let wfURL = track.waveformURL, !wfURL.isEmpty else {
+            waveformBars = nil
+            loadedWaveformTrackID = track.id
+            return
+        }
+        if let bars = await api.fetchWaveformBars(from: wfURL, barCount: 55) {
+            if player.currentTrack?.id == track.id {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    waveformBars = bars
+                }
+                loadedWaveformTrackID = track.id
+            }
+        }
+    }
+
+    private func ensureLyricsAndCommentsLoaded(for track: SCTrack) async {
+        if loadedLyricsTrackID != track.id {
+            isLoadingLyrics = true
+            let result = await LyricsService.shared.fetchLyrics(for: track)
+            if player.currentTrack?.id == track.id {
+                cachedLyrics = result
+                loadedLyricsTrackID = track.id
+            }
+            isLoadingLyrics = false
+        }
+
+        if loadedCommentsTrackID != track.id {
+            isLoadingComments = true
+            if let fetched = try? await api.fetchTrackComments(trackID: track.id) {
+                if player.currentTrack?.id == track.id {
+                    comments = fetched
+                    loadedCommentsTrackID = track.id
+                }
+            }
+            isLoadingComments = false
+        }
+    }
+
+    // MARK: - Верхний граббер со свайпом вниз с учётом скорости (velocity)
 
     private var grabberHandle: some View {
         Capsule()
-            .fill(Color.white.opacity(0.35))
-            .frame(width: 36, height: 5)
+            .fill(Color.white.opacity(0.38))
+            .frame(width: 38, height: 5)
             .padding(.vertical, 8)
-            .padding(.horizontal, 44)
+            .padding(.horizontal, 52)
             .contentShape(Rectangle())
             .onTapGesture {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onDismiss()
             }
             .gesture(
-                DragGesture(minimumDistance: 12)
+                DragGesture(minimumDistance: 10)
                     .onChanged { value in
                         if value.translation.height > 0 {
-                            dismissDragOffset = value.translation.height * 0.55
+                            dismissDragOffset = value.translation.height * 0.65
                         }
                     }
                     .onEnded { value in
-                        if value.translation.height > 85 || value.predictedEndTranslation.height > 180 {
+                        let velocity = value.predictedEndTranslation.height - value.translation.height
+                        if value.translation.height > 88 || velocity > 260 {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onDismiss()
                         } else {
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
                                 dismissDragOffset = 0
                             }
                         }
@@ -205,10 +341,39 @@ struct FullPlayerView: View {
             )
     }
 
-    // MARK: - Крупная обложка (24pt поля, 14pt .continuous, 0.82 на паузе / 1.0 при игре)
+    // MARK: - Full-Bleed обложка (растворяется вертикальной маской в фон)
+
+    private func fullBleedBackdrop(width: CGFloat, height: CGFloat) -> some View {
+        let track = player.currentTrack
+        return ArtworkImageView(
+            url: track?.highResArtworkURL,
+            trackId: track?.id,
+            cornerRadius: 0
+        )
+        .frame(width: width, height: height)
+        .clipped()
+        .offset(x: coverSwipeOffset * 0.35)
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.0),
+                    .init(color: .black, location: 0.56),
+                    .init(color: .black.opacity(0.45), location: 0.82),
+                    .init(color: .clear, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+        .animation(.easeInOut(duration: 0.45), value: track?.id)
+    }
+
+    // MARK: - Карточка обложки Apple Music + горизонтальный свайп для переключения треков
 
     private func artworkHeroSection(side: CGFloat) -> some View {
         let track = player.currentTrack
+        let tiltDegrees = Double(coverSwipeOffset / 22.0)
+
         return ZStack {
             ArtworkImageView(
                 url: track?.highResArtworkURL,
@@ -217,7 +382,9 @@ struct FullPlayerView: View {
             )
             .matchedGeometryEffect(id: "playerCover", in: morphNS)
             .frame(width: side, height: side)
-            .scaleEffect(player.isPlaying ? 1.0 : 0.82)
+            .scaleEffect((player.isPlaying ? 1.0 : 0.82) * coverTransitionScale)
+            .offset(x: coverSwipeOffset)
+            .rotationEffect(.degrees(tiltDegrees))
             .shadow(
                 color: player.isPlaying
                     ? player.currentPalette.primary.opacity(0.45)
@@ -233,18 +400,76 @@ struct FullPlayerView: View {
                 y: player.isPlaying ? 10 : 3
             )
             .animation(.spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
+            .gesture(artworkHorizontalSwipeGesture)
         }
         .frame(height: side)
     }
 
-    // MARK: - Компактная шапка для режимов «Далее» и «Комментарии» (48x48 + инфо + кнопки)
+    private var artworkHorizontalSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if abs(dx) > abs(dy) * 1.1 {
+                    coverSwipeOffset = dx * 0.72
+                } else if dy > 24 {
+                    dismissDragOffset = dy * 0.55
+                }
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let velY = value.predictedEndTranslation.height - dy
+
+                if dismissDragOffset > 0 {
+                    if dy > 92 || velY > 260 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onDismiss()
+                    } else {
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                            dismissDragOffset = 0
+                        }
+                    }
+                    coverSwipeOffset = 0
+                    return
+                }
+
+                let threshold: CGFloat = 78
+                if abs(dx) > threshold {
+                    let isNext = dx < 0
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    withAnimation(.easeIn(duration: 0.14)) {
+                        coverSwipeOffset = isNext ? -260 : 260
+                        coverTransitionScale = 0.88
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                        if isNext {
+                            player.playNextTrack()
+                        } else {
+                            player.playPreviousTrack()
+                        }
+                        coverSwipeOffset = isNext ? 220 : -220
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                            coverSwipeOffset = 0
+                            coverTransitionScale = 1.0
+                        }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.74)) {
+                        coverSwipeOffset = 0
+                    }
+                }
+            }
+    }
+
+    // MARK: - Компактная шапка (48×48 миниатюра + название + кнопки)
 
     private var compactHeaderRow: some View {
         let track = player.currentTrack
         return HStack(spacing: 12) {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
                     centerMode = .artwork
                 }
             } label: {
@@ -280,32 +505,33 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - Инфо-ряд основного режима: Название + Артист + две стеклянные кнопки 32×32
+    // MARK: - Инфо-ряд с бегущей строкой MarqueeText и стеклянными кнопками 32×32
 
     private var titleAndActionsRow: some View {
         let track = player.currentTrack
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(track?.displayTitle ?? "Не исполняется")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                MarqueeText(
+                    text: track?.displayTitle ?? "Не исполняется",
+                    font: .title3.weight(.bold),
+                    textColor: .white
+                )
 
                 HStack(spacing: 6) {
                     Text(track?.artistName ?? "SoundCloud")
                         .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.70))
+                        .foregroundStyle(Color.white.opacity(0.72))
                         .lineLimit(1)
 
                     if let remaining = player.sleepTimerRemainingSeconds {
                         Text("• \(TimeFormatter.formatSeconds(Double(remaining)))")
                             .font(.caption2.weight(.semibold))
                             .monospacedDigit()
-                            .foregroundStyle(Color.white.opacity(0.75))
+                            .foregroundStyle(Color.white.opacity(0.76))
                     } else if player.sleepTimerOption == .endOfTrack {
                         Text("• Сон в конце")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.75))
+                            .foregroundStyle(Color.white.opacity(0.76))
                     }
                 }
 
@@ -323,7 +549,7 @@ struct FullPlayerView: View {
         }
     }
 
-    /// Две круглые стеклянные кнопки 32×32pt (лайк и меню `•••`)
+    /// Две круглые стеклянные кнопки 32×32pt (лайк с .symbolEffect(.bounce) и меню `•••`)
     private var actionCircleButtons: some View {
         let track = player.currentTrack
         let isLiked = track.map { api.isTrackLiked($0.id) } ?? false
@@ -333,20 +559,12 @@ struct FullPlayerView: View {
         return HStack(spacing: 10) {
             Button {
                 guard let track else { return }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.48)) {
-                    likeBounce = true
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) {
-                        likeBounce = false
-                    }
-                }
                 Task { try? await api.toggleLike(for: track) }
             } label: {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(isLiked ? theme.accentColor : Color.white)
-                    .scaleEffect(likeBounce ? 1.28 : 1.0)
+                    .symbolEffect(.bounce, value: isLiked)
                     .frame(width: 32, height: 32)
                     .glassEffect(.clear.interactive(), in: Circle())
             }
@@ -367,6 +585,12 @@ struct FullPlayerView: View {
 
                 if let track {
                     Divider()
+
+                    Button {
+                        generateAndPresentShareCard(for: track)
+                    } label: {
+                        Label("Поделиться карточкой", systemImage: "square.and.arrow.up")
+                    }
 
                     Button {
                         player.startTrackRadio(from: track)
@@ -452,7 +676,23 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - Секция «Далее» прямо внутри плеера (как на 2-м референсе)
+    private func generateAndPresentShareCard(for track: SCTrack) {
+        let img = ShareCardRenderer.renderCard(
+            track: track,
+            artwork: player.currentArtworkImage,
+            palette: player.currentPalette
+        )
+        var items: [Any] = []
+        if let img { items.append(img) }
+        if let link = track.permalinkURL, let url = URL(string: link) {
+            items.append(url)
+        }
+        if !items.isEmpty {
+            shareSheetItem = ShareSheetItem(items: items)
+        }
+    }
+
+    // MARK: - Секция «Далее» (очередь внутри плеера)
 
     private var inPlayerQueueSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -473,26 +713,14 @@ struct FullPlayerView: View {
 
                 Spacer()
 
-                // 3 кнопки управления очередью: Shuffle, Repeat, Бесконечное радио (infinity)
                 HStack(spacing: 8) {
-                    queueModeButton(
-                        icon: "shuffle",
-                        isActive: player.isShuffleEnabled
-                    ) {
+                    queueModeButton(icon: "shuffle", isActive: player.isShuffleEnabled) {
                         player.toggleShuffle()
                     }
-
-                    queueModeButton(
-                        icon: player.repeatMode.iconName,
-                        isActive: player.repeatMode != .off
-                    ) {
+                    queueModeButton(icon: player.repeatMode.iconName, isActive: player.repeatMode != .off) {
                         player.cycleRepeatMode()
                     }
-
-                    queueModeButton(
-                        icon: "infinity",
-                        isActive: player.isInfiniteRadioEnabled
-                    ) {
+                    queueModeButton(icon: "infinity", isActive: player.isInfiniteRadioEnabled) {
                         player.toggleInfiniteRadio()
                     }
                 }
@@ -577,23 +805,12 @@ struct FullPlayerView: View {
                                 .padding(.horizontal, 24)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.97))
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98, response: 0.22, dampingFraction: 0.80))
                         }
                     }
                     .padding(.vertical, 4)
                 }
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.03),
-                            .init(color: .black, location: 0.90),
-                            .init(color: .clear, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .mask(verticalScrollFadeMask)
             }
         }
     }
@@ -609,51 +826,64 @@ struct FullPlayerView: View {
                 .foregroundStyle(isActive ? Color.black : Color.white.opacity(0.85))
                 .frame(width: 36, height: 28)
                 .background {
-                    if isActive {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white.opacity(0.92))
-                    } else {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white.opacity(0.10))
-                    }
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isActive ? Color.white.opacity(0.92) : Color.white.opacity(0.10))
                 }
         }
         .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.88))
     }
 
-    // MARK: - Лента таймкод-комментариев SoundCloud внутри плеера
+    // MARK: - Секция «Текст» | «Комментарии» со стеклянным сегментным переключателем
 
-    private var inPlayerCommentsSection: some View {
+    private var inPlayerLyricsAndCommentsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Комментарии")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.white)
-                    Text(comments.isEmpty ? "SoundCloud таймкоды" : "\(comments.count) комментариев")
-                        .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.60))
-                }
-                Spacer()
-                if isLoadingComments {
-                    ProgressView()
-                        .tint(.white)
-                        .scaleEffect(0.85)
-                } else if let trackID = player.currentTrack?.id {
+            // Стеклянный сегментный переключатель «Текст» | «Комментарии»
+            HStack(spacing: 4) {
+                ForEach(LyricsOrCommentsTab.allCases) { tab in
+                    let active = (lyricsTab == tab)
                     Button {
-                        Task { await loadComments(for: trackID, force: true) }
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                            lyricsTab = tab
+                        }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.80))
-                            .frame(width: 32, height: 32)
-                            .glassEffect(.clear.interactive(), in: Circle())
+                        Text(tab.rawValue)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(active ? Color.black : Color.white.opacity(0.82))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .background {
+                                if active {
+                                    Capsule().fill(Color.white.opacity(0.92))
+                                }
+                            }
                     }
-                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.88))
+                    .buttonStyle(.plain)
                 }
             }
+            .padding(3)
+            .glassEffect(.clear, in: Capsule())
             .padding(.horizontal, 24)
 
+            if lyricsTab == .lyrics {
+                LyricsKaraokeContentView(
+                    lyrics: cachedLyrics,
+                    isLoading: isLoadingLyrics,
+                    onManualSearch: {
+                        if let t = player.currentTrack {
+                            let cleaned = LyricsService.cleanTrackQuery(rawTitle: t.displayTitle, rawArtist: t.artistName)
+                            manualLyricsQuery = [cleaned.artist, cleaned.title].filter { !$0.isEmpty }.joined(separator: " - ")
+                        }
+                        showManualLyricsSearch = true
+                    }
+                )
+            } else {
+                commentsFeedView
+            }
+        }
+    }
+
+    private var commentsFeedView: some View {
+        Group {
             if isLoadingComments && comments.isEmpty {
                 VStack {
                     Spacer()
@@ -688,7 +918,7 @@ struct FullPlayerView: View {
                         }
                     }
                     .padding(.horizontal, 24)
-                    .padding(.top, 12)
+                    .padding(.top, 10)
                 }
             } else {
                 ScrollView(showsIndicators: false) {
@@ -720,7 +950,7 @@ struct FullPlayerView: View {
                                                     .padding(.horizontal, 7)
                                                     .padding(.vertical, 2)
                                                     .background(
-                                                        Capsule().fill(theme.accentColor.opacity(0.75))
+                                                        Capsule().fill(theme.accentColor.opacity(0.78))
                                                     )
                                             }
                                             .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
@@ -746,112 +976,25 @@ struct FullPlayerView: View {
                     }
                     .padding(.vertical, 4)
                 }
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.03),
-                            .init(color: .black, location: 0.90),
-                            .init(color: .clear, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .mask(verticalScrollFadeMask)
             }
         }
     }
 
-    private func loadComments(for trackID: Int, force: Bool) async {
-        if !force && loadedCommentsTrackID == trackID { return }
-        isLoadingComments = true
-        defer { isLoadingComments = false }
-        if let fetched = try? await api.fetchTrackComments(trackID: trackID) {
-            comments = fetched
-            loadedCommentsTrackID = trackID
-        }
+    private var verticalScrollFadeMask: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0.0),
+                .init(color: .black, location: 0.04),
+                .init(color: .black, location: 0.90),
+                .init(color: .clear, location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
-    // MARK: - Скраббер прогресса (7pt -> 11pt, без белого кружка, .caption2.monospacedDigit())
-
-    private var elasticProgressScrubber: some View {
-        let activeFraction = isScrubbingBar ? scrubFraction : player.progressFraction
-        let displayedElapsed = isScrubbingBar ? (player.duration * scrubFraction) : player.currentTime
-        let displayedRemaining = max(0, player.duration - displayedElapsed)
-
-        return VStack(spacing: 7) {
-            GeometryReader { geo in
-                let barHeight: CGFloat = isScrubbingBar ? 11 : 7
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.24))
-                        .frame(height: barHeight)
-
-                    Capsule()
-                        .fill(Color.white.opacity(isScrubbingBar ? 1.0 : 0.85))
-                        .frame(width: max(barHeight, geo.size.width * activeFraction), height: barHeight)
-                }
-                .frame(height: 24)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if !isScrubbingBar {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                                    isScrubbingBar = true
-                                }
-                                player.beginScrubbing()
-                            }
-                            let frac = min(1.0, max(0.0, Double(value.location.x / max(1, geo.size.width))))
-                            scrubFraction = frac
-                            player.updateScrubPreview(fraction: frac)
-                        }
-                        .onEnded { value in
-                            let frac = min(1.0, max(0.0, Double(value.location.x / max(1, geo.size.width))))
-                            player.endScrubbing(atFraction: frac)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.76)) {
-                                isScrubbingBar = false
-                            }
-                        }
-                )
-            }
-            .frame(height: 24)
-
-            HStack {
-                Text(TimeFormatter.formatSeconds(displayedElapsed))
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(isScrubbingBar ? Color.white : Color.white.opacity(0.58))
-                    .animation(.easeInOut(duration: 0.16), value: isScrubbingBar)
-
-                Spacer()
-
-                if !player.combinedQualityBadge.isEmpty {
-                    Text(player.combinedQualityBadge)
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize()
-                        .foregroundStyle(Color.white.opacity(0.75))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
-                }
-
-                Spacer()
-
-                Text(TimeFormatter.formatSeconds(displayedRemaining, prefixMinus: true))
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(isScrubbingBar ? Color.white : Color.white.opacity(0.58))
-                    .animation(.easeInOut(duration: 0.16), value: isScrubbingBar)
-            }
-        }
-    }
-
-    // MARK: - Крупные кнопки управления (34pt / 42pt, без кругов, scaleEffect 0.88 + хаптик)
+    // MARK: - Кнопки управления с морфингом .replace.downUp
 
     private var transportControlsRow: some View {
         HStack(spacing: 48) {
@@ -878,7 +1021,7 @@ struct FullPlayerView: View {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 42, weight: .bold))
                             .foregroundStyle(.white)
-                            .contentTransition(.symbolEffect(.replace))
+                            .contentTransition(.symbolEffect(.replace.downUp))
                     }
                 }
                 .frame(width: 68, height: 68)
@@ -899,77 +1042,72 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - Ползунок громкости (7pt -> 11pt, без кружка)
+    // MARK: - Эластичный ползунок громкости с плавной анимацией аппаратных кнопок iPhone
 
-    private var elasticVolumeBar: some View {
-        HStack(spacing: 12) {
+    private var elasticVolumeRow: some View {
+        let isHighlighted = volumeController.isUserDragging || volumeController.isHardwareButtonPulsing
+
+        return HStack(spacing: 12) {
             Image(systemName: "speaker.fill")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(isDraggingVolume ? Color.white : Color.white.opacity(0.55))
-                .scaleEffect(isDraggingVolume ? 1.12 : 1.0)
-                .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDraggingVolume)
+                .foregroundStyle(isHighlighted ? Color.white : Color.white.opacity(0.55))
+                .symbolEffect(.bounce, value: minSpeakerBounce)
+                .scaleEffect(isHighlighted ? 1.10 : 1.0)
+                .animation(.interactiveSpring(response: 0.26, dampingFraction: 0.74), value: isHighlighted)
 
-            GeometryReader { geo in
-                let barHeight: CGFloat = isDraggingVolume ? 11 : 7
-                let fraction = Double(min(1.0, max(0.0, volumeController.volume)))
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.24))
-                        .frame(height: barHeight)
-
-                    Capsule()
-                        .fill(Color.white.opacity(isDraggingVolume ? 1.0 : 0.85))
-                        .frame(width: max(barHeight, geo.size.width * fraction), height: barHeight)
+            ElasticBarSlider(
+                value: Binding(
+                    get: { Double(volumeController.volume) },
+                    set: { volumeController.setSystemVolume(Float($0)) }
+                ),
+                range: 0...1,
+                fillColor: .white,
+                trackColor: Color.white.opacity(0.24),
+                restHeight: 7,
+                activeHeight: 12,
+                externalExpanded: volumeController.isHardwareButtonPulsing,
+                externalExpandedHeight: 10,
+                externalOvershoot: volumeController.hardwareEdgeOvershoot,
+                onEditingChanged: { dragging in
+                    volumeController.isUserDragging = dragging
+                },
+                onEdgeBounce: { isMax in
+                    if isMax { maxSpeakerBounce += 1 } else { minSpeakerBounce += 1 }
                 }
-                .frame(height: 24)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if !isDraggingVolume {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                                    isDraggingVolume = true
-                                }
-                            }
-                            let frac = Float(min(1.0, max(0.0, value.location.x / max(1, geo.size.width))))
-                            volumeController.setSystemVolume(frac)
-                        }
-                        .onEnded { _ in
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.76)) {
-                                isDraggingVolume = false
-                            }
-                        }
-                )
-            }
-            .frame(height: 24)
+            )
+            .animation(.interactiveSpring(response: 0.30, dampingFraction: 0.78), value: volumeController.volume)
 
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(isDraggingVolume ? Color.white : Color.white.opacity(0.55))
-                .scaleEffect(isDraggingVolume ? 1.12 : 1.0)
-                .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDraggingVolume)
+                .foregroundStyle(isHighlighted ? Color.white : Color.white.opacity(0.55))
+                .symbolEffect(.bounce, value: maxSpeakerBounce)
+                .scaleEffect(isHighlighted ? 1.10 : 1.0)
+                .animation(.interactiveSpring(response: 0.26, dampingFraction: 0.74), value: isHighlighted)
+        }
+        .onChange(of: volumeController.hardwareEdgeBounceTick) { _, _ in
+            if volumeController.hardwareEdgeOvershoot < 0 {
+                minSpeakerBounce += 1
+            } else if volumeController.hardwareEdgeOvershoot > 0 {
+                maxSpeakerBounce += 1
+            }
         }
     }
 
-    // MARK: - Нижний ряд из 3 кнопок (Комментарии | AirPlay + имя аудиовыхода | Очередь)
+    // MARK: - Нижний ряд из 3 кнопок (Текст/Комментарии | AirPlay + имя аудиовыхода | Очередь)
 
     private var bottomUtilityRow: some View {
         HStack(alignment: .top) {
-            // 1. Слева: Таймкод-комментарии SoundCloud
             Button {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                    centerMode = (centerMode == .comments) ? .artwork : .comments
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    centerMode = (centerMode == .lyricsAndComments) ? .artwork : .lyricsAndComments
                 }
             } label: {
-                Image(systemName: centerMode == .comments ? "quote.bubble.fill" : "quote.bubble")
+                Image(systemName: centerMode == .lyricsAndComments ? "quote.bubble.fill" : "quote.bubble")
                     .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(centerMode == .comments ? Color.white : Color.white.opacity(0.72))
+                    .foregroundStyle(centerMode == .lyricsAndComments ? Color.white : Color.white.opacity(0.72))
                     .frame(width: 46, height: 34)
                     .background {
-                        if centerMode == .comments {
+                        if centerMode == .lyricsAndComments {
                             Capsule()
                                 .fill(Color.white.opacity(0.24))
                                 .glassEffect(.clear, in: Capsule())
@@ -980,7 +1118,6 @@ struct FullPlayerView: View {
 
             Spacer()
 
-            // 2. По центру: Системный AVRoutePickerView + подпись текущего аудиовыхода (.caption2)
             VStack(spacing: 3) {
                 AirPlayRoutePicker()
                     .frame(width: 36, height: 34)
@@ -994,9 +1131,8 @@ struct FullPlayerView: View {
 
             Spacer()
 
-            // 3. Справа: Очередь воспроизведения
             Button {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
                     centerMode = (centerMode == .queue) ? .artwork : .queue
                 }
             } label: {
@@ -1026,7 +1162,256 @@ struct FullPlayerView: View {
     }
 }
 
-// MARK: - Живой насыщенный MeshGradient + размытые цветовые пятна из обложки
+// MARK: - Изолированный скраббер (подписан ТОЛЬКО на PlaybackProgressTicker — 0 перерисовок списков!)
+
+private struct PlayerScrubberContainer: View {
+    @ObservedObject private var ticker = AudioPlayerManager.shared.progressTicker
+
+    let scrubberStyle: PlayerScrubberStyle
+    let waveformBars: [CGFloat]?
+    let combinedBadge: String
+
+    @State private var isScrubbing: Bool = false
+    @State private var scrubFraction: Double = 0
+
+    var body: some View {
+        let activeFraction = isScrubbing ? scrubFraction : ticker.progressFraction
+        let displayedElapsed = isScrubbing ? (ticker.duration * scrubFraction) : ticker.currentTime
+        let displayedRemaining = max(0, ticker.duration - displayedElapsed)
+
+        let fractionBinding = Binding<Double>(
+            get: { activeFraction },
+            set: { newVal in
+                scrubFraction = newVal
+                AudioPlayerManager.shared.updateScrubPreview(fraction: newVal)
+            }
+        )
+
+        VStack(spacing: 6) {
+            if scrubberStyle == .soundcloudWaveform, let bars = waveformBars, !bars.isEmpty {
+                SoundCloudWaveformScrubber(
+                    bars: bars,
+                    fraction: fractionBinding
+                ) { editing in
+                    handleEditingChanged(editing)
+                }
+            } else {
+                ElasticBarSlider(
+                    value: fractionBinding,
+                    range: 0...1,
+                    fillColor: .white,
+                    trackColor: Color.white.opacity(0.24),
+                    restHeight: 7,
+                    activeHeight: 12,
+                    onEditingChanged: { editing in
+                        handleEditingChanged(editing)
+                    }
+                )
+            }
+
+            HStack {
+                Text(TimeFormatter.formatSeconds(displayedElapsed))
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isScrubbing ? Color.white : Color.white.opacity(0.58))
+                    .animation(.easeInOut(duration: 0.16), value: isScrubbing)
+
+                Spacer()
+
+                if !combinedBadge.isEmpty {
+                    Text(combinedBadge)
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+
+                Spacer()
+
+                Text(TimeFormatter.formatSeconds(displayedRemaining, prefixMinus: true))
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isScrubbing ? Color.white : Color.white.opacity(0.58))
+                    .animation(.easeInOut(duration: 0.16), value: isScrubbing)
+            }
+        }
+    }
+
+    private func handleEditingChanged(_ editing: Bool) {
+        if editing {
+            isScrubbing = true
+            AudioPlayerManager.shared.beginScrubbing()
+        } else {
+            AudioPlayerManager.shared.endScrubbing(atFraction: scrubFraction)
+            isScrubbing = false
+        }
+    }
+}
+
+// MARK: - Изолированный экран караоке / текста песни (подписан ТОЛЬКО на progressTicker!)
+
+private struct LyricsKaraokeContentView: View {
+    @ObservedObject private var ticker = AudioPlayerManager.shared.progressTicker
+
+    let lyrics: CachedLyrics?
+    let isLoading: Bool
+    let onManualSearch: () -> Void
+
+    private func activeLineIndex(in lines: [LyricLine]) -> Int? {
+        guard !lines.isEmpty else { return nil }
+        let now = ticker.currentTime + 0.15
+        var result: Int?
+        for (idx, line) in lines.enumerated() {
+            if line.time <= now {
+                result = idx
+            } else {
+                break
+            }
+        }
+        return result ?? 0
+    }
+
+    var body: some View {
+        if isLoading && lyrics == nil {
+            VStack(spacing: 10) {
+                Spacer()
+                ProgressView("Ищем текст песни…")
+                    .tint(.white)
+                    .foregroundStyle(Color.white.opacity(0.78))
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else if let lyrics, lyrics.isSynced {
+            // Синхронизированное караоке Apple Music (.lrc)
+            let activeIdx = activeLineIndex(in: lyrics.syncedLines)
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(Array(lyrics.syncedLines.enumerated()), id: \.element.id) { idx, line in
+                            let isActive = (idx == activeIdx)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                AudioPlayerManager.shared.seek(to: line.time)
+                            } label: {
+                                Text(line.text)
+                                    .font(.title2.weight(.bold))
+                                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.42))
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
+                                    .blur(radius: isActive ? 0 : 1.4)
+                                    .animation(.spring(response: 0.36, dampingFraction: 0.82), value: isActive)
+                            }
+                            .buttonStyle(.plain)
+                            .id(line.id)
+                        }
+
+                        HStack {
+                            Text(lyrics.source.displayTitle)
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.45))
+                            Spacer()
+                            Button("Найти вручную", action: onManualSearch)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.white.opacity(0.75))
+                        }
+                        .padding(.top, 14)
+                        .padding(.bottom, 40)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 28)
+                }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.08),
+                            .init(color: .black, location: 0.86),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .onChange(of: activeIdx) { _, newIdx in
+                    if let newIdx, lyrics.syncedLines.indices.contains(newIdx) {
+                        withAnimation(.spring(response: 0.48, dampingFraction: 0.84)) {
+                            proxy.scrollTo(lyrics.syncedLines[newIdx].id, anchor: .center)
+                        }
+                    }
+                }
+            }
+        } else if let lyrics, let plain = lyrics.plainText, !plain.isEmpty {
+            // Обычный текст песни (Genius или несинхронизированный LRCLIB)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text(lyrics.source.displayTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                        Spacer()
+                        Button(action: onManualSearch) {
+                            Label("Найти вручную", systemImage: "magnifyingglass")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .glassEffect(.clear.interactive(), in: Capsule())
+                        }
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
+                    }
+
+                    Text(plain)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .lineSpacing(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+            }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.04),
+                        .init(color: .black, location: 0.90),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        } else {
+            VStack(spacing: 12) {
+                Spacer()
+                Image(systemName: "text.quote")
+                    .font(.system(size: 32))
+                    .foregroundStyle(Color.white.opacity(0.42))
+                Text("Текст для этого трека не найден")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.75))
+                Button(action: onManualSearch) {
+                    Label("Найти вручную", systemImage: "magnifyingglass")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .glassEffect(.clear.interactive(), in: Capsule())
+                }
+                .buttonStyle(AppleMusicButtonStyle())
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+// MARK: - Живой насыщенный MeshGradient + «дыхание» пятен с кроссфейдом 0.8s
 
 private struct AnimatedMeshPlayerBackground: View {
     let palette: ExtractedPalette
@@ -1035,10 +1420,11 @@ private struct AnimatedMeshPlayerBackground: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            let dx1 = Float(sin(t * 0.26) * 0.14)
-            let dy1 = Float(cos(t * 0.21) * 0.12)
-            let dx2 = Float(cos(t * 0.23) * 0.14)
-            let dy2 = Float(sin(t * 0.18) * 0.12)
+            let dx1 = Float(sin(t * 0.24) * 0.14)
+            let dy1 = Float(cos(t * 0.19) * 0.12)
+            let dx2 = Float(cos(t * 0.21) * 0.14)
+            let dy2 = Float(sin(t * 0.17) * 0.12)
+            let breathe = 1.0 + CGFloat(sin(t * 0.35)) * 0.08
 
             ZStack {
                 MeshGradient(
@@ -1059,25 +1445,24 @@ private struct AnimatedMeshPlayerBackground: View {
                 GeometryReader { geo in
                     ZStack {
                         Circle()
-                            .fill(palette.accent.opacity(0.52))
-                            .frame(width: geo.size.width * 0.96, height: geo.size.width * 0.96)
+                            .fill(palette.accent.opacity(0.50))
+                            .frame(width: geo.size.width * 0.94 * breathe, height: geo.size.width * 0.94 * breathe)
                             .offset(
-                                x: CGFloat(dx1) * geo.size.width * 0.8 - geo.size.width * 0.15,
-                                y: CGFloat(dy1) * geo.size.height * 0.5 - geo.size.height * 0.14
+                                x: CGFloat(dx1) * geo.size.width * 0.78 - geo.size.width * 0.15,
+                                y: CGFloat(dy1) * geo.size.height * 0.48 - geo.size.height * 0.14
                             )
 
                         Circle()
                             .fill(palette.primary.opacity(0.46))
-                            .frame(width: geo.size.width * 0.90, height: geo.size.width * 0.90)
+                            .frame(width: geo.size.width * 0.88 * (2.0 - breathe), height: geo.size.width * 0.88 * (2.0 - breathe))
                             .offset(
-                                x: CGFloat(dx2) * geo.size.width * 0.7 + geo.size.width * 0.20,
-                                y: CGFloat(dy2) * geo.size.height * 0.5 + geo.size.height * 0.16
+                                x: CGFloat(dx2) * geo.size.width * 0.68 + geo.size.width * 0.20,
+                                y: CGFloat(dy2) * geo.size.height * 0.48 + geo.size.height * 0.16
                             )
                     }
                     .blur(radius: 78)
                 }
 
-                // Глубокая затемняющая вуаль для контрастности белых элементов управления без серой мути
                 LinearGradient(
                     colors: [
                         Color.black.opacity(0.18),
@@ -1093,21 +1478,31 @@ private struct AnimatedMeshPlayerBackground: View {
     }
 }
 
-// MARK: - Синхронизация эластичной полосы громкости с аппаратным уровнем громкости iOS
+// MARK: - Контроллер системной громкости с плавной реакцией на физические кнопки iPhone
 
 @MainActor
 final class SystemVolumeController: ObservableObject {
     @Published var volume: Float = AVAudioSession.sharedInstance().outputVolume
+    @Published var isHardwareButtonPulsing: Bool = false
+    @Published var hardwareEdgeOvershoot: CGFloat = 0
+    @Published var hardwareEdgeBounceTick: Int = 0
 
+    var isUserDragging: Bool = false
     weak var systemSlider: UISlider?
+
     private var cancellable: AnyCancellable?
+    private var pulseResetTask: Task<Void, Never>?
 
     init() {
         cancellable = AVAudioSession.sharedInstance()
             .publisher(for: \.outputVolume)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] newVolume in
-                self?.volume = newVolume
+                guard let self else { return }
+                self.volume = newVolume
+                if !self.isUserDragging {
+                    self.triggerHardwareButtonPulse(newVolume: newVolume)
+                }
             }
     }
 
@@ -1116,6 +1511,34 @@ final class SystemVolumeController: ObservableObject {
         volume = clamped
         systemSlider?.setValue(clamped, animated: false)
         systemSlider?.sendActions(for: .valueChanged)
+    }
+
+    private func triggerHardwareButtonPulse(newVolume: Float) {
+        pulseResetTask?.cancel()
+        withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.74)) {
+            isHardwareButtonPulsing = true
+            if newVolume <= 0.005 {
+                hardwareEdgeOvershoot = -5.0
+                hardwareEdgeBounceTick += 1
+            } else if newVolume >= 0.995 {
+                hardwareEdgeOvershoot = 5.0
+                hardwareEdgeBounceTick += 1
+            } else {
+                hardwareEdgeOvershoot = 0
+            }
+        }
+
+        pulseResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if !Task.isCancelled {
+                await MainActor.run {
+                    withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.78)) {
+                        self?.isHardwareButtonPulsing = false
+                        self?.hardwareEdgeOvershoot = 0
+                    }
+                }
+            }
+        }
     }
 }
 

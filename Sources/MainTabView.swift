@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum MainTab: Hashable {
     case home
@@ -8,6 +9,8 @@ enum MainTab: Hashable {
 }
 
 struct MainTabView: View {
+    @Environment(\.scenePhase) private var scenePhase
+
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var api = SoundCloudAPI.shared
@@ -16,62 +19,206 @@ struct MainTabView: View {
     @State private var isFullPlayerPresented: Bool = false
     @State private var isSettingsPresented: Bool = false
 
+    // Перехват ссылок SoundCloud из буфера обмена
+    @State private var pendingClipboardURL: String?
+    @State private var lastPromptedClipboardURL: String?
+    @State private var isResolvingClipboardLink: Bool = false
+    @State private var resolvedCollectionForSheet: CollectionDetailMode?
+
     @Namespace private var playerNamespace
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            Tab("Главная", systemImage: "house.fill", value: MainTab.home) {
-                NavigationStack {
-                    HomeView(onOpenSettings: { isSettingsPresented = true })
+        ZStack(alignment: .top) {
+            TabView(selection: $selectedTab) {
+                Tab("Главная", systemImage: "house.fill", value: MainTab.home) {
+                    NavigationStack {
+                        HomeView(onOpenSettings: { isSettingsPresented = true })
+                    }
                 }
-            }
 
-            Tab("Поток", systemImage: "waveform", value: MainTab.stream) {
-                NavigationStack {
-                    StreamView(onOpenSettings: { isSettingsPresented = true })
+                Tab("Поток", systemImage: "waveform", value: MainTab.stream) {
+                    NavigationStack {
+                        StreamView(onOpenSettings: { isSettingsPresented = true })
+                    }
                 }
-            }
 
-            Tab("Медиатека", systemImage: "square.stack.fill", value: MainTab.library) {
-                NavigationStack {
-                    LibraryView(onOpenSettings: { isSettingsPresented = true })
+                Tab("Медиатека", systemImage: "square.stack.fill", value: MainTab.library) {
+                    NavigationStack {
+                        LibraryView(onOpenSettings: { isSettingsPresented = true })
+                    }
                 }
-            }
 
-            Tab(value: MainTab.search, role: .search) {
-                NavigationStack {
-                    SearchView()
+                Tab(value: MainTab.search, role: .search) {
+                    NavigationStack {
+                        SearchView()
+                    }
+                } label: {
+                    Label("Поиск", systemImage: "magnifyingglass")
                 }
-            } label: {
-                Label("Поиск", systemImage: "magnifyingglass")
             }
-        }
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory {
-            MiniPlayerBar(
-                onExpand: {
-                    isFullPlayerPresented = true
+            .tabBarMinimizeBehavior(.onScrollDown)
+            .tabViewBottomAccessory {
+                MiniPlayerBar(
+                    onExpand: {
+                        isFullPlayerPresented = true
+                    }
+                )
+                .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
+            }
+            .tint(theme.accentColor)
+            .preferredColorScheme(theme.themeMode.preferredColorScheme)
+            .fullScreenCover(isPresented: $isFullPlayerPresented) {
+                FullPlayerView(
+                    onDismiss: {
+                        isFullPlayerPresented = false
+                    }
+                )
+                .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerNamespace))
+            }
+            .sheet(isPresented: $isSettingsPresented) {
+                SettingsSheetView()
+                    .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                    .tint(theme.accentColor)
+            }
+            .sheet(item: $resolvedCollectionForSheet) { mode in
+                NavigationStack {
+                    PlaylistDetailView(mode: mode)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Готово") {
+                                    resolvedCollectionForSheet = nil
+                                }
+                                .fontWeight(.semibold)
+                            }
+                        }
                 }
-            )
-            .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
-        }
-        .tint(theme.accentColor)
-        .preferredColorScheme(theme.themeMode.preferredColorScheme)
-        .fullScreenCover(isPresented: $isFullPlayerPresented) {
-            FullPlayerView(
-                onDismiss: {
-                    isFullPlayerPresented = false
-                }
-            )
-            .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerNamespace))
-        }
-        .sheet(isPresented: $isSettingsPresented) {
-            SettingsSheetView()
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
+            }
+
+            // Плавающий стеклянный тост «Открыть ссылку SoundCloud» при обнаружении ссылки в буфере обмена
+            if let clipURL = pendingClipboardURL {
+                clipboardToastBanner(urlString: clipURL)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(100)
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                checkClipboardForSoundCloudLink()
+            }
         }
         .task {
             try? await api.bootstrapAllData()
+            checkClipboardForSoundCloudLink()
+        }
+    }
+
+    // MARK: - Перехват ссылок soundcloud.com / on.soundcloud.com из буфера обмена
+
+    private func clipboardToastBanner(urlString: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "link.circle.fill")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(theme.accentColor)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Открыть ссылку SoundCloud")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(urlString.replacingOccurrences(of: "https://", with: ""))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            if isResolvingClipboardLink {
+                ProgressView()
+                    .scaleEffect(0.85)
+            } else {
+                Button {
+                    openClipboardSoundCloudLink(urlString)
+                } label: {
+                    Text("Открыть")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(theme.accentColor))
+                }
+                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
+            }
+
+            Button {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                    pendingClipboardURL = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
+    }
+
+    private func checkClipboardForSoundCloudLink() {
+        guard UIPasteboard.general.hasURLs || UIPasteboard.general.hasStrings else { return }
+        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return }
+
+        guard let extracted = extractSoundCloudURL(from: raw),
+              extracted != lastPromptedClipboardURL else { return }
+
+        lastPromptedClipboardURL = extracted
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+            pendingClipboardURL = extracted
+        }
+    }
+
+    private func extractSoundCloudURL(from text: String) -> String? {
+        let pattern = #"https?://(?:www\.|m\.|on\.)?soundcloud\.com/[^\s]+"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: range),
+              let swiftRange = Range(match.range, in: text) else { return nil }
+        return String(text[swiftRange])
+    }
+
+    private func openClipboardSoundCloudLink(_ urlString: String) {
+        isResolvingClipboardLink = true
+        Task {
+            do {
+                let entity = try await api.resolveSoundCloudURL(urlString)
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    pendingClipboardURL = nil
+                }
+                switch entity {
+                case .track(let track):
+                    player.playTrack(track, in: [track])
+                    isFullPlayerPresented = true
+                case .playlist(let playlist):
+                    resolvedCollectionForSheet = .playlist(playlist)
+                case .user(let artist):
+                    resolvedCollectionForSheet = .artist(artist)
+                }
+            } catch {
+                player.showToast("Не удалось открыть ссылку SoundCloud")
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                    pendingClipboardURL = nil
+                }
+            }
+            isResolvingClipboardLink = false
         }
     }
 }
@@ -88,6 +235,8 @@ struct TrackRowView: View {
     var contextQueue: [SCTrack]? = nil
     var showArtwork: Bool = true
     var subtitlePrefix: String? = nil
+
+    @State private var shareSheetItem: ShareSheetItem?
 
     var body: some View {
         let isCurrent = (player.currentTrack?.id == track.id)
@@ -193,7 +342,7 @@ struct TrackRowView: View {
             .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
+        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98, response: 0.22, dampingFraction: 0.80))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
                 player.insertNextInQueue(track)
@@ -224,6 +373,10 @@ struct TrackRowView: View {
                 }
                 .tint(theme.accentColor)
             }
+        }
+        .sheet(item: $shareSheetItem) { payload in
+            ActivityShareSheet(items: payload.items)
+                .ignoresSafeArea()
         }
     }
 
@@ -271,6 +424,27 @@ struct TrackRowView: View {
             Label("Репостнуть в поток", systemImage: "arrow.2.squarepath")
         }
 
+        Button {
+            Task {
+                let art = await ArtworkMemoryCache.shared.loadImage(url: track.highResArtworkURL, trackId: track.id)
+                let pal: ExtractedPalette
+                if let art {
+                    pal = await ColorExtractor.extractPaletteAsync(from: art, cacheKey: track.highResArtworkURL?.absoluteString)
+                } else {
+                    pal = .fallback
+                }
+                if let card = ShareCardRenderer.renderCard(track: track, artwork: art, palette: pal) {
+                    var items: [Any] = [card]
+                    if let link = track.permalinkURL, let url = URL(string: link) {
+                        items.append(url)
+                    }
+                    shareSheetItem = ShareSheetItem(items: items)
+                }
+            }
+        } label: {
+            Label("Поделиться карточкой", systemImage: "square.and.arrow.up")
+        }
+
         if isOffline {
             Button(role: .destructive) {
                 cache.removeCachedTrack(track.id)
@@ -288,6 +462,7 @@ struct TrackRowView: View {
         if let link = track.permalinkURL {
             Button {
                 UIPasteboard.general.string = link
+                player.showToast("Ссылка скопирована")
             } label: {
                 Label("Скопировать ссылку", systemImage: "link")
             }

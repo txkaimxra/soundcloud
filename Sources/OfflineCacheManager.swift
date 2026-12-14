@@ -553,51 +553,78 @@ final class OfflineCacheManager: ObservableObject {
     }
 }
 
-// MARK: - Загрузчик и SwiftUI-компонент обложек через прокси + офлайн-кэш
+// MARK: - Общий высокоскоростной in-memory кэш обложек (NSCache<NSURL, UIImage>) с фоновым декодированием
 
 final class ArtworkMemoryCache {
     static let shared = ArtworkMemoryCache()
-    private let cache = NSCache<NSString, UIImage>()
+    private let cache = NSCache<NSURL, UIImage>()
 
     private init() {
-        cache.countLimit = 180
+        cache.countLimit = 260
+        cache.totalCostLimit = 90 * 1024 * 1024 // ~90 МБ RAM под готовые декодированные обложки
     }
 
-    func image(for key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
+    func image(for url: URL) -> UIImage? {
+        cache.object(forKey: url as NSURL)
     }
 
-    func insert(_ image: UIImage, for key: String) {
-        cache.setObject(image, forKey: key as NSString)
+    func insert(_ image: UIImage, for url: URL) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: url as NSURL, cost: max(1, cost))
     }
 
     func clear() {
         cache.removeAllObjects()
     }
 
+    /// Мгновенная синхронная проверка RAM-кэша (без await) — обложка появляется в кадр 0 без мигания.
+    func cachedImageSync(url: URL?) -> UIImage? {
+        guard let url else { return nil }
+        return cache.object(forKey: url as NSURL)
+    }
+
     func loadImage(url: URL?, trackId: Int? = nil) async -> UIImage? {
+        // 1. Быстрая проверка RAM по удалённому URL
+        if let url, let mem = image(for: url) {
+            return mem
+        }
+
+        // 2. Проверка локальной офлайн-обложки
         if let trackId {
             let localURL = await MainActor.run { OfflineCacheManager.shared.localArtworkURL(for: trackId) }
             if let localURL {
-                if let mem = image(for: localURL.path) { return mem }
-                if let data = try? Data(contentsOf: localURL), let img = UIImage(data: data) {
-                    insert(img, for: localURL.path)
-                    return img
+                if let mem = image(for: localURL) {
+                    if let url { insert(mem, for: url) }
+                    return mem
+                }
+                let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: localURL),
+                          let raw = UIImage(data: data) else { return nil }
+                    return raw.preparingForDisplay() ?? raw
+                }.value
+                if let decoded {
+                    insert(decoded, for: localURL)
+                    if let url { insert(decoded, for: url) }
+                    return decoded
                 }
             }
         }
 
         guard let url else { return nil }
-        let key = url.absoluteString
-        if let mem = image(for: key) {
+        if let mem = image(for: url) {
             return mem
         }
 
         do {
             let (data, _) = try await ProxyURLSessionManager.shared.session.data(from: url)
-            if let img = UIImage(data: data) {
-                insert(img, for: key)
-                return img
+            // Декодируем UIImage строго в фоне, чтобы не нагружать MainActor на 120Hz
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                guard let raw = UIImage(data: data) else { return nil }
+                return raw.preparingForDisplay() ?? raw
+            }.value
+            if let decoded {
+                insert(decoded, for: url)
+                return decoded
             }
         } catch {
             return nil
@@ -615,6 +642,22 @@ struct ArtworkImageView: View {
 
     @State private var loadedImage: UIImage?
 
+    init(
+        url: URL?,
+        trackId: Int? = nil,
+        cornerRadius: CGFloat = 8,
+        placeholderIcon: String = "music.note",
+        onImageLoaded: ((UIImage) -> Void)? = nil
+    ) {
+        self.url = url
+        self.trackId = trackId
+        self.cornerRadius = cornerRadius
+        self.placeholderIcon = placeholderIcon
+        self.onImageLoaded = onImageLoaded
+        // Мгновенно подхватываем готовую картинку из RAM-кэша до первого рендера!
+        _loadedImage = State(initialValue: ArtworkMemoryCache.shared.cachedImageSync(url: url))
+    }
+
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -630,7 +673,6 @@ struct ArtworkImageView: View {
                 Image(uiImage: loadedImage)
                     .resizable()
                     .scaledToFill()
-                    .transition(.opacity)
             } else {
                 Image(systemName: placeholderIcon)
                     .font(.system(size: max(14, cornerRadius * 1.15), weight: .medium))
@@ -643,9 +685,14 @@ struct ArtworkImageView: View {
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         }
         .task(id: "\(trackId ?? 0)_\(url?.absoluteString ?? "nil")") {
+            if let cached = ArtworkMemoryCache.shared.cachedImageSync(url: url) {
+                loadedImage = cached
+                onImageLoaded?(cached)
+                return
+            }
             let img = await ArtworkMemoryCache.shared.loadImage(url: url, trackId: trackId)
             if let img {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(.easeOut(duration: 0.18)) {
                     loadedImage = img
                 }
                 onImageLoaded?(img)

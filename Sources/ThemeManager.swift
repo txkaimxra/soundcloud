@@ -153,6 +153,34 @@ enum CacheSizeLimit: Int64, CaseIterable, Identifiable {
     }
 }
 
+enum PlayerArtworkStyle: String, CaseIterable, Identifiable {
+    case card = "card"
+    case fullBleed = "fullBleed"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .card: return "Карточка Apple Music"
+        case .fullBleed: return "На весь верх (Full-Bleed)"
+        }
+    }
+}
+
+enum PlayerScrubberStyle: String, CaseIterable, Identifiable {
+    case appleBar = "appleBar"
+    case soundcloudWaveform = "soundcloudWaveform"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .appleBar: return "Полоса Apple Music"
+        case .soundcloudWaveform: return "Волна SoundCloud"
+        }
+    }
+}
+
 // MARK: - Менеджер темы и визуальных токенов
 
 @MainActor
@@ -166,6 +194,24 @@ final class ThemeManager: ObservableObject {
     /// Храним выбранный акцентный цвет в формате HEX (#RRGGBB) через @AppStorage
     @AppStorage("sc.accentHex") var accentHex: String = "#007AFF" {
         willSet { objectWillChange.send() }
+    }
+
+    @AppStorage("sc.player.artworkStyle") var artworkStyleRaw: String = PlayerArtworkStyle.card.rawValue {
+        willSet { objectWillChange.send() }
+    }
+
+    @AppStorage("sc.player.scrubberStyle") var scrubberStyleRaw: String = PlayerScrubberStyle.appleBar.rawValue {
+        willSet { objectWillChange.send() }
+    }
+
+    var artworkStyle: PlayerArtworkStyle {
+        get { PlayerArtworkStyle(rawValue: artworkStyleRaw) ?? .card }
+        set { artworkStyleRaw = newValue.rawValue }
+    }
+
+    var scrubberStyle: PlayerScrubberStyle {
+        get { PlayerScrubberStyle(rawValue: scrubberStyleRaw) ?? .appleBar }
+        set { scrubberStyleRaw = newValue.rawValue }
     }
 
     @Published var qualityPreference: AudioQualityPreference {
@@ -285,12 +331,16 @@ extension Color {
 struct AppleMusicButtonStyle: ButtonStyle {
     var pressedScale: CGFloat = 0.94
     var hapticStyle: UIImpactFeedbackGenerator.FeedbackStyle = .light
+    var response: Double = 0.28
+    var dampingFraction: Double = 0.68
 
     func makeBody(configuration: Configuration) -> some View {
         AppleMusicInteractiveBody(
             configuration: configuration,
             pressedScale: pressedScale,
-            hapticStyle: hapticStyle
+            hapticStyle: hapticStyle,
+            response: response,
+            dampingFraction: dampingFraction
         )
     }
 }
@@ -299,12 +349,14 @@ private struct AppleMusicInteractiveBody: View {
     let configuration: ButtonStyle.Configuration
     let pressedScale: CGFloat
     let hapticStyle: UIImpactFeedbackGenerator.FeedbackStyle
+    let response: Double
+    let dampingFraction: Double
 
     var body: some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
             .brightness(configuration.isPressed ? 0.08 : 0.0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.68), value: configuration.isPressed)
+            .animation(.spring(response: response, dampingFraction: dampingFraction), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { _, isPressed in
                 if isPressed {
                     UIImpactFeedbackGenerator(style: hapticStyle).impactOccurred()

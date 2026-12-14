@@ -27,6 +27,16 @@ enum ColorExtractor {
         return paletteCache[key]
     }
 
+    /// Асинхронный расчёт палитры строго вне MainActor (Task.detached) для нулевых микрофризов на 120Hz.
+    static func extractPaletteAsync(from image: UIImage, cacheKey: String? = nil) async -> ExtractedPalette {
+        if let key = cacheKey, let existing = cachedPalette(for: key) {
+            return existing
+        }
+        return await Task.detached(priority: .userInitiated) {
+            extractPalette(from: image, cacheKey: cacheKey)
+        }.value
+    }
+
     static func extractPalette(from image: UIImage, cacheKey: String? = nil) -> ExtractedPalette {
         if let key = cacheKey, let existing = cachedPalette(for: key) {
             return existing

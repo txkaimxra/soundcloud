@@ -1,10 +1,12 @@
 import SwiftUI
 
-enum CollectionDetailMode: Hashable {
+enum CollectionDetailMode: Hashable, Identifiable {
     case playlist(SCPlaylist)
     case liked
     case offline
     case artist(SCUser)
+
+    var id: Int { syntheticID }
 
     var syntheticID: Int {
         switch self {
@@ -150,7 +152,7 @@ struct PlaylistDetailView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 20, for: .scrollContent)
+        .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filterQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск в списке")

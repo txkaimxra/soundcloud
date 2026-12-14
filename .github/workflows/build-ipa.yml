@@ -51,6 +51,7 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
@@ -64,6 +65,8 @@ jobs:
             echo "Ошибка: бандл $APP_PATH не найден"
             exit 1
           fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist" || true
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist" || true
           cp -R "$APP_PATH" Payload/
           zip -qry SCMusic.ipa Payload
           ls -lh SCMusic.ipa

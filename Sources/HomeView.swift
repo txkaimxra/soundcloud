@@ -32,7 +32,7 @@ struct HomeView: View {
             }
             .padding(.top, 6)
         }
-        .contentMargins(.bottom, 20, for: .scrollContent)
+        .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Главная")
         .navigationBarTitleDisplayMode(.large)

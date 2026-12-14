@@ -319,11 +319,27 @@ final class ProxiedAudioResourceLoader: NSObject, AVAssetResourceLoaderDelegate 
     var dispatchQueue: DispatchQueue { loaderQueue }
 }
 
+// MARK: - Изолированный легковесный тикер прогресса (не вызывает перерисовку списков на 120Hz)
+
+@MainActor
+final class PlaybackProgressTicker: ObservableObject {
+    @Published var currentTime: TimeInterval = 0
+    @Published var duration: TimeInterval = 0
+
+    var progressFraction: Double {
+        guard duration > 0 else { return 0 }
+        return min(1.0, max(0.0, currentTime / duration))
+    }
+}
+
 // MARK: - Менеджер аудиоплеера с AVAudioEngine (6-band EQ, Preamp +12dB, TimePitch, Crossfade, без нормализации)
 
 @MainActor
 final class AudioPlayerManager: ObservableObject {
     static let shared = AudioPlayerManager()
+
+    /// Отдельный ObservableObject тикер: на него подписаны ТОЛЬКО скраббер, тайминги и экран караоке
+    let progressTicker = PlaybackProgressTicker()
 
     static let eqFrequencies: [Float] = [60, 150, 400, 1000, 4000, 12000]
     static let eqLabels: [String] = ["60 Гц", "150 Гц", "400 Гц", "1 кГц", "4 кГц", "12 кГц"]
@@ -336,11 +352,19 @@ final class AudioPlayerManager: ObservableObject {
 
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var isBuffering: Bool = false
-    @Published private(set) var currentTime: TimeInterval = 0
-    @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var activeStreamBadge: String = ""
     @Published var playbackError: String?
     @Published var statusToastMessage: String?
+
+    var currentTime: TimeInterval {
+        get { progressTicker.currentTime }
+        set { progressTicker.currentTime = newValue }
+    }
+
+    var duration: TimeInterval {
+        get { progressTicker.duration }
+        set { progressTicker.duration = newValue }
+    }
 
     @Published private(set) var isShuffleEnabled: Bool = false
     @Published private(set) var repeatMode: RepeatMode = .off
@@ -664,15 +688,17 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func handoffAVPlayerToDSPEngine(localURL: URL, atSeconds: TimeInterval, shouldPlay: Bool) {
-        do {
-            let file = try AVAudioFile(forReading: localURL)
-            avPlayer.pause()
-            avPlayer.replaceCurrentItem(with: nil)
+        let trackID = currentTrack?.id
+        Task { [weak self] in
+            let openedFile: AVAudioFile? = await Task.detached(priority: .userInitiated) {
+                try? AVAudioFile(forReading: localURL)
+            }.value
+            guard let self, let file = openedFile, self.currentTrack?.id == trackID else { return }
+            self.avPlayer.pause()
+            self.avPlayer.replaceCurrentItem(with: nil)
 
-            isUsingDSPEngine = true
-            startFileOnActiveDeck(file: file, fromSeconds: atSeconds, shouldPlay: shouldPlay)
-        } catch {
-            // Если формат файла не декодируется AVAudioFile, остаёмся на AVPlayer
+            self.isUsingDSPEngine = true
+            self.startFileOnActiveDeck(file: file, fromSeconds: atSeconds, shouldPlay: shouldPlay)
         }
     }
 
@@ -1270,20 +1296,29 @@ final class AudioPlayerManager: ObservableObject {
     // MARK: - Воспроизведение через AVAudioEngine (6-band EQ, Preamp +12dB, TimePitch, Crossfade)
 
     private func startLocalFilePlayback(url: URL, fallbackDuration: TimeInterval) {
-        do {
-            let file = try AVAudioFile(forReading: url)
-            isUsingDSPEngine = true
-            let fileDuration = Double(file.length) / max(1.0, file.processingFormat.sampleRate)
-            self.duration = (fileDuration.isFinite && fileDuration > 0) ? fileDuration : max(1, fallbackDuration)
-            self.isBuffering = false
+        let expectedTrackID = currentTrack?.id
+        Task { [weak self] in
+            // Открываем AVAudioFile строго вне MainActor, чтобы не блокировать 120Hz анимацию открытия плеера
+            let openedFile: AVAudioFile? = await Task.detached(priority: .userInitiated) {
+                try? AVAudioFile(forReading: url)
+            }.value
 
-            startFileOnActiveDeck(file: file, fromSeconds: 0, shouldPlay: true)
-            self.isPlaying = true
-            self.updateNowPlayingInfo()
-        } catch {
-            // Если AVAudioFile не смог открыть (например, OGG Opus), запускаем через AVPlayer
-            let asset = AVURLAsset(url: url)
-            prepareAndPlayAVPlayer(asset: asset, fallbackDuration: fallbackDuration)
+            guard let self, self.currentTrack?.id == expectedTrackID else { return }
+
+            if let file = openedFile {
+                self.isUsingDSPEngine = true
+                let fileDuration = Double(file.length) / max(1.0, file.processingFormat.sampleRate)
+                self.duration = (fileDuration.isFinite && fileDuration > 0) ? fileDuration : max(1, fallbackDuration)
+                self.isBuffering = false
+
+                self.startFileOnActiveDeck(file: file, fromSeconds: 0, shouldPlay: true)
+                self.isPlaying = true
+                self.updateNowPlayingInfo()
+            } else {
+                // Если AVAudioFile не смог открыть (например, OGG Opus), запускаем через AVPlayer
+                let asset = AVURLAsset(url: url)
+                self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: fallbackDuration)
+            }
         }
     }
 
@@ -1586,23 +1621,31 @@ final class AudioPlayerManager: ObservableObject {
 
     private func loadArtworkAndPalette(for track: SCTrack) {
         let cacheKey = track.highResArtworkURL?.absoluteString ?? "track_\(track.id)"
+
+        // Мгновенный RAM-хит без ожидания и без фриза на кадре 0
+        if let syncImg = ArtworkMemoryCache.shared.cachedImageSync(url: track.highResArtworkURL) {
+            self.currentArtworkImage = syncImg
+        }
         if let cachedPalette = ColorExtractor.cachedPalette(for: cacheKey) {
-            withAnimation(.easeInOut(duration: 0.65)) {
+            withAnimation(.easeInOut(duration: 0.45)) {
                 self.currentPalette = cachedPalette
             }
         }
 
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             let img = await ArtworkMemoryCache.shared.loadImage(url: track.highResArtworkURL, trackId: track.id)
             guard self.currentTrack?.id == track.id else { return }
             self.currentArtworkImage = img
             if let img {
-                let extracted = ColorExtractor.extractPalette(from: img, cacheKey: cacheKey)
-                withAnimation(.easeInOut(duration: 0.7)) {
+                // Расчёт доминантных цветов строго в фоне (Task.detached)
+                let extracted = await ColorExtractor.extractPaletteAsync(from: img, cacheKey: cacheKey)
+                guard self.currentTrack?.id == track.id else { return }
+                withAnimation(.easeInOut(duration: 0.45)) {
                     self.currentPalette = extracted
                 }
             } else {
-                withAnimation(.easeInOut(duration: 0.5)) {
+                withAnimation(.easeInOut(duration: 0.45)) {
                     self.currentPalette = .fallback
                 }
             }

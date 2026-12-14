@@ -112,7 +112,7 @@ struct StreamView: View {
                 }
             }
         }
-        .contentMargins(.bottom, 20, for: .scrollContent)
+        .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Поток")
         .navigationBarTitleDisplayMode(.large)

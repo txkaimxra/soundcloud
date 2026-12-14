@@ -306,6 +306,18 @@ struct SettingsSheetView: View {
             .padding(.vertical, 4)
 
             ColorPicker("Свой цвет акцента", selection: $theme.customColor, supportsOpacity: false)
+
+            Picker("Стиль обложки в плеере", selection: $theme.artworkStyle) {
+                ForEach(PlayerArtworkStyle.allCases) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+
+            Picker("Стиль перемотки", selection: $theme.scrubberStyle) {
+                ForEach(PlayerScrubberStyle.allCases) { style in
+                    Text(style.title).tag(style)
+                }
+            }
         }
     }
 

@@ -76,6 +76,7 @@ struct SCTrack: Codable, Identifiable, Hashable {
     let playbackCount: Int?
     let likesCount: Int?
     let permalinkURL: String?
+    let waveformURL: String?
     let streamable: Bool?
     let policy: String?
     let trackAuthorization: String?
@@ -94,6 +95,7 @@ struct SCTrack: Codable, Identifiable, Hashable {
         case playbackCount = "playback_count"
         case likesCount = "likes_count"
         case permalinkURL = "permalink_url"
+        case waveformURL = "waveform_url"
         case streamable
         case policy
         case trackAuthorization = "track_authorization"
@@ -284,6 +286,20 @@ struct SCComment: Codable, Identifiable, Hashable {
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
     }
+}
+
+// MARK: - Результат резолва ссылки SoundCloud (/resolve)
+
+enum SCResolvedEntity {
+    case track(SCTrack)
+    case playlist(SCPlaylist)
+    case user(SCUser)
+}
+
+struct SCWaveformData: Decodable {
+    let width: Int?
+    let height: Int?
+    let samples: [Int]?
 }
 
 // MARK: - Обёртки коллекций API v2 (/stream, /me/likes, /me/library/all)

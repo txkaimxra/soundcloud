@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Экран «Эквалайзер и звук»: 6-полосный параметрический EQ с кривой АЧХ,
-/// Preamp / Volume Boost (0...+12 дБ), Bass Boost (0...100%) и настройка тона (Slowed / Sped Up).
+/// Экран «Эквалайзер и звук» с единым стилем стеклянных эластичных капсул,
+/// плавной пружинной анимацией кривой АЧХ (120Hz) и магнитным щелчком на 0 дБ.
 struct EqualizerSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var systemScheme
@@ -14,25 +14,15 @@ struct EqualizerSheetView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    // 1. Тумблер включения эквалайзера
                     eqMasterToggleCard
-
-                    // 2. Усиление громкости (Preamp / Volume Boost 0...+12 дБ)
                     preampBoostCard
-
-                    // 3. Быстрый ползунок Bass Boost (0%...100%)
                     bassBoostCard
-
-                    // 4. 6-полосный эквалайзер с кривой АЧХ и пресетами
                     sixBandEqualizerCard
-
-                    // 5. Скорость и изменение тона (Slowed / Sped Up)
                     speedAndPitchCard
 
-                    // Кнопка сброса
                     Button {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                        withAnimation(.spring(response: 0.40, dampingFraction: 0.75)) {
                             player.resetEqualizer()
                         }
                     } label: {
@@ -50,7 +40,7 @@ struct EqualizerSheetView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
-                .padding(.bottom, 32)
+                .padding(.bottom, 36)
             }
             .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
             .navigationTitle("Эквалайзер и звук")
@@ -97,7 +87,7 @@ struct EqualizerSheetView: View {
         .background(cardShape)
     }
 
-    // MARK: - 2. Усиление громкости (Preamp 0...+12 дБ)
+    // MARK: - 2. Усиление громкости (Preamp 0...+12 дБ) — эластичная капсула
 
     private var preampBoostCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -118,8 +108,15 @@ struct EqualizerSheetView: View {
                     )
             }
 
-            Slider(value: $player.preampGainDB, in: 0...12, step: 0.5)
-                .tint(theme.accentColor)
+            ElasticBarSlider(
+                value: Binding(
+                    get: { Double(player.preampGainDB) },
+                    set: { player.preampGainDB = Float(($0 * 2).rounded() / 2) }
+                ),
+                range: 0...12,
+                fillColor: theme.accentColor,
+                trackColor: Color.primary.opacity(0.11)
+            )
 
             HStack {
                 Text("0 дБ")
@@ -136,7 +133,7 @@ struct EqualizerSheetView: View {
         .background(cardShape)
     }
 
-    // MARK: - 3. Быстрый Bass Boost (0%...100%)
+    // MARK: - 3. Быстрый Bass Boost (0%...100%) — эластичная капсула
 
     private var bassBoostCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -157,15 +154,15 @@ struct EqualizerSheetView: View {
                     )
             }
 
-            Slider(
+            ElasticBarSlider(
                 value: Binding(
-                    get: { player.bassBoostPercent },
-                    set: { player.setBassBoost(percent: $0) }
+                    get: { Double(player.bassBoostPercent) },
+                    set: { player.setBassBoost(percent: Float($0.rounded())) }
                 ),
-                in: 0...100,
-                step: 1
+                range: 0...100,
+                fillColor: theme.accentColor,
+                trackColor: Color.primary.opacity(0.11)
             )
-            .tint(theme.accentColor)
 
             Text("Усиливает суббас и нижний бас (60 Гц и 150 Гц)")
                 .font(.system(size: 12))
@@ -175,17 +172,17 @@ struct EqualizerSheetView: View {
         .background(cardShape)
     }
 
-    // MARK: - 4. 6-полосный EQ с кривой АЧХ и пресетами
+    // MARK: - 4. 6-полосный EQ с пружинной АЧХ, едиными стеклянными слайдерами и мягким фейдом пресетов
 
     private var sixBandEqualizerCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Пресеты
+            // Горизонтальный список пресетов с мягкой маской затухания по правому краю
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(EQPreset.selectablePresets) { preset in
                         let isSelected = player.selectedEQPreset == preset && player.isEQEnabled
                         Button {
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.76)) {
+                            withAnimation(.spring(response: 0.40, dampingFraction: 0.75)) {
                                 player.applyEQPreset(preset)
                             }
                         } label: {
@@ -205,20 +202,33 @@ struct EqualizerSheetView: View {
                         .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
                     }
                 }
+                .padding(.trailing, 24)
             }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0.0),
+                        .init(color: .black, location: 0.86),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
 
-            // Плавная кривая АЧХ сверху
-            FrequencyResponseCurveView(
+            // Плавная анимируемая кривая АЧХ сверху (120Hz пружинное перетекание между пресетами)
+            AnimatedFrequencyResponseView(
                 gains: player.eqBandGains,
                 accentColor: player.isEQEnabled ? theme.accentColor : Color.secondary.opacity(0.55)
             )
             .frame(height: 92)
             .padding(.top, 2)
+            .animation(.spring(response: 0.40, dampingFraction: 0.75), value: player.eqBandGains)
 
-            // 6 вертикальных слайдеров частот
+            // 6 вертикальных эластичных стеклянных капсул с магнитным щелчком на 0 дБ
             HStack(spacing: 6) {
                 ForEach(0..<6, id: \.self) { index in
-                    VerticalEQBandSlider(
+                    ElasticVerticalEQSlider(
                         label: AudioPlayerManager.eqLabels[index],
                         gain: Binding(
                             get: { player.eqBandGains[index] },
@@ -270,86 +280,130 @@ struct EqualizerSheetView: View {
     }
 }
 
-// MARK: - Плавная кривая АЧХ (Canvas + Catmull-Rom сплайн)
+// MARK: - Анимируемый векторный сплайн АЧХ (гладкая 120Hz интерполяция всех 6 полос при смене пресета)
 
-private struct FrequencyResponseCurveView: View {
+private struct SixBandAnimatableData: VectorArithmetic {
+    var b0: Double
+    var b1: Double
+    var b2: Double
+    var b3: Double
+    var b4: Double
+    var b5: Double
+
+    init(gains: [Float]) {
+        b0 = Double(gains.indices.contains(0) ? gains[0] : 0)
+        b1 = Double(gains.indices.contains(1) ? gains[1] : 0)
+        b2 = Double(gains.indices.contains(2) ? gains[2] : 0)
+        b3 = Double(gains.indices.contains(3) ? gains[3] : 0)
+        b4 = Double(gains.indices.contains(4) ? gains[4] : 0)
+        b5 = Double(gains.indices.contains(5) ? gains[5] : 0)
+    }
+
+    var values: [Double] { [b0, b1, b2, b3, b4, b5] }
+
+    static var zero: SixBandAnimatableData {
+        SixBandAnimatableData(gains: [0, 0, 0, 0, 0, 0])
+    }
+
+    static func + (lhs: Self, rhs: Self) -> Self {
+        var r = lhs
+        r.b0 += rhs.b0; r.b1 += rhs.b1; r.b2 += rhs.b2
+        r.b3 += rhs.b3; r.b4 += rhs.b4; r.b5 += rhs.b5
+        return r
+    }
+
+    static func - (lhs: Self, rhs: Self) -> Self {
+        var r = lhs
+        r.b0 -= rhs.b0; r.b1 -= rhs.b1; r.b2 -= rhs.b2
+        r.b3 -= rhs.b3; r.b4 -= rhs.b4; r.b5 -= rhs.b5
+        return r
+    }
+
+    mutating func scale(by rhs: Double) {
+        b0 *= rhs; b1 *= rhs; b2 *= rhs
+        b3 *= rhs; b4 *= rhs; b5 *= rhs
+    }
+
+    var magnitudeSquared: Double {
+        b0 * b0 + b1 * b1 + b2 * b2 + b3 * b3 + b4 * b4 + b5 * b5
+    }
+}
+
+private struct EQCurveShape: Shape {
+    var data: SixBandAnimatableData
+    var closedToZero: Bool = false
+
+    var animatableData: SixBandAnimatableData {
+        get { data }
+        set { data = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let midY = rect.height / 2.0
+        let padX: CGFloat = 14
+        let usableW = max(1, rect.width - padX * 2)
+        let usableH = max(1, rect.height - 20)
+        let vals = data.values
+
+        let points: [CGPoint] = vals.enumerated().map { idx, gain in
+            let x = padX + (usableW * CGFloat(idx) / 5.0)
+            let norm = CGFloat(min(12, max(-12, gain)) / 12.0)
+            let y = midY - norm * (usableH / 2.0)
+            return CGPoint(x: x, y: y)
+        }
+
+        var path = Path()
+        guard !points.isEmpty else { return path }
+        path.move(to: points[0])
+
+        for i in 0..<(points.count - 1) {
+            let p0 = points[max(0, i - 1)]
+            let p1 = points[i]
+            let p2 = points[i + 1]
+            let p3 = points[min(points.count - 1, i + 2)]
+
+            let cp1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6.0, y: p1.y + (p2.y - p0.y) / 6.0)
+            let cp2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6.0, y: p2.y - (p3.y - p1.y) / 6.0)
+            path.addCurve(to: p2, control1: cp1, control2: cp2)
+        }
+
+        if closedToZero, let last = points.last, let first = points.first {
+            path.addLine(to: CGPoint(x: last.x, y: midY))
+            path.addLine(to: CGPoint(x: first.x, y: midY))
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
+private struct AnimatedFrequencyResponseView: View {
     let gains: [Float]
     let accentColor: Color
 
     var body: some View {
+        let animData = SixBandAnimatableData(gains: gains)
+
         ZStack(alignment: .leading) {
-            Canvas { context, size in
-                let midY = size.height / 2.0
-                let padX: CGFloat = 14
-                let usableW = max(1, size.width - padX * 2)
-                let usableH = max(1, size.height - 20)
-
-                // Горизонтальная линия 0 дБ (пунктир)
-                var zeroLine = Path()
-                zeroLine.move(to: CGPoint(x: 0, y: midY))
-                zeroLine.addLine(to: CGPoint(x: size.width, y: midY))
-                context.stroke(
-                    zeroLine,
-                    with: .color(Color.primary.opacity(0.14)),
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 4])
-                )
-
-                guard gains.count == 6 else { return }
-
-                let points: [CGPoint] = gains.enumerated().map { idx, gain in
-                    let x = padX + (usableW * CGFloat(idx) / 5.0)
-                    let norm = CGFloat(min(12, max(-12, gain)) / 12.0) // -1 ... +1
-                    let y = midY - norm * (usableH / 2.0)
-                    return CGPoint(x: x, y: y)
+            // Пунктирная линия 0 дБ
+            GeometryReader { geo in
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: geo.size.height / 2))
+                    p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height / 2))
                 }
-
-                // Сглаженная кубическая кривая через контрольные точки
-                var curvePath = Path()
-                curvePath.move(to: points[0])
-                for i in 0..<(points.count - 1) {
-                    let p0 = points[max(0, i - 1)]
-                    let p1 = points[i]
-                    let p2 = points[i + 1]
-                    let p3 = points[min(points.count - 1, i + 2)]
-
-                    let cp1 = CGPoint(
-                        x: p1.x + (p2.x - p0.x) / 6.0,
-                        y: p1.y + (p2.y - p0.y) / 6.0
-                    )
-                    let cp2 = CGPoint(
-                        x: p2.x - (p3.x - p1.x) / 6.0,
-                        y: p2.y - (p3.y - p1.y) / 6.0
-                    )
-                    curvePath.addCurve(to: p2, control1: cp1, control2: cp2)
-                }
-
-                // Градиентная заливка от кривой до линии 0 дБ
-                var fillPath = curvePath
-                fillPath.addLine(to: CGPoint(x: points.last!.x, y: midY))
-                fillPath.addLine(to: CGPoint(x: points.first!.x, y: midY))
-                fillPath.closeSubpath()
-
-                context.fill(
-                    fillPath,
-                    with: .linearGradient(
-                        Gradient(colors: [accentColor.opacity(0.32), accentColor.opacity(0.04)]),
-                        startPoint: CGPoint(x: 0, y: 0),
-                        endPoint: CGPoint(x: 0, y: size.height)
-                    )
-                )
-
-                context.stroke(
-                    curvePath,
-                    with: .color(accentColor),
-                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
-                )
-
-                // Точки узлов частот
-                for pt in points {
-                    let dotRect = CGRect(x: pt.x - 3.5, y: pt.y - 3.5, width: 7, height: 7)
-                    context.fill(Path(ellipseIn: dotRect), with: .color(accentColor))
-                }
+                .stroke(Color.primary.opacity(0.14), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
             }
+
+            EQCurveShape(data: animData, closedToZero: true)
+                .fill(
+                    LinearGradient(
+                        colors: [accentColor.opacity(0.32), accentColor.opacity(0.04)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+            EQCurveShape(data: animData, closedToZero: false)
+                .stroke(accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
 
             VStack {
                 Text("+12")
@@ -363,100 +417,5 @@ private struct FrequencyResponseCurveView: View {
             .foregroundStyle(.secondary.opacity(0.75))
             .padding(.vertical, 2)
         }
-    }
-}
-
-// MARK: - Вертикальный слайдер одной полосы EQ (-12 ... +12 дБ)
-
-private struct VerticalEQBandSlider: View {
-    let label: String
-    @Binding var gain: Float
-    let accentColor: Color
-
-    @State private var isDragging: Bool = false
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Text(gain >= 0 ? String(format: "+%.0f", gain) : String(format: "%.0f", gain))
-                .font(.system(size: 11, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(abs(gain) > 0.4 ? accentColor : .secondary)
-                .frame(height: 16)
-
-            GeometryReader { geo in
-                let trackHeight = max(1, geo.size.height)
-                let normalized = CGFloat((gain + 12.0) / 24.0) // 0 = -12dB (низ), 1 = +12dB (верх)
-                let knobY = trackHeight * (1.0 - normalized)
-                let centerY = trackHeight / 2.0
-
-                ZStack {
-                    // Фоновый трек
-                    Capsule()
-                        .fill(Color.primary.opacity(0.12))
-                        .frame(width: isDragging ? 7 : 5)
-
-                    // Заполнение от центра (0 дБ) к текущему значению
-                    Capsule()
-                        .fill(accentColor)
-                        .frame(
-                            width: isDragging ? 7 : 5,
-                            height: max(4, abs(centerY - knobY))
-                        )
-                        .position(
-                            x: geo.size.width / 2,
-                            y: (centerY + knobY) / 2
-                        )
-
-                    // Риска нуля
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.28))
-                        .frame(width: 14, height: 1)
-                        .position(x: geo.size.width / 2, y: centerY)
-
-                    // Бегунок
-                    Circle()
-                        .fill(Color.white)
-                        .shadow(color: Color.black.opacity(0.22), radius: 4, y: 2)
-                        .overlay(Circle().strokeBorder(accentColor, lineWidth: isDragging ? 2.5 : 1.5))
-                        .frame(width: isDragging ? 22 : 18, height: isDragging ? 22 : 18)
-                        .position(x: geo.size.width / 2, y: min(trackHeight - 9, max(9, knobY)))
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if !isDragging {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
-                                    isDragging = true
-                                }
-                            }
-                            let frac = 1.0 - min(1.0, max(0.0, value.location.y / trackHeight))
-                            var newGain = Float(frac * 24.0 - 12.0)
-                            // Мягкое примагничивание к 0 дБ
-                            if abs(newGain) < 0.65 {
-                                if abs(gain) >= 0.65 {
-                                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                                }
-                                newGain = 0
-                            }
-                            gain = (newGain * 2).rounded() / 2
-                        }
-                        .onEnded { _ in
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.75)) {
-                                isDragging = false
-                            }
-                        }
-                )
-            }
-
-            Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(height: 14)
-        }
-        .frame(maxWidth: .infinity)
     }
 }

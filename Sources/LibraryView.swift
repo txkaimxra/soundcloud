@@ -77,7 +77,7 @@ struct LibraryView: View {
             }
             .padding(.top, 4)
         }
-        .contentMargins(.bottom, 20, for: .scrollContent)
+        .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Медиатека")
         .navigationBarTitleDisplayMode(.large)
@@ -275,7 +275,7 @@ struct AllPlaylistsListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 20, for: .scrollContent)
+        .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Плейлисты")
         .navigationBarTitleDisplayMode(.large)
@@ -327,7 +327,7 @@ struct FollowedArtistsListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 20, for: .scrollContent)
+        .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Артисты")
         .navigationBarTitleDisplayMode(.large)

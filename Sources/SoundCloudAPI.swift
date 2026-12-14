@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum SoundCloudAPIError: LocalizedError {
@@ -518,6 +519,97 @@ final class SoundCloudAPI: ObservableObject {
             )
         }
         repostedTrackIDs.insert(trackID)
+    }
+
+    /// Резолвит ссылку `soundcloud.com/...` или короткую `on.soundcloud.com/...` через `/resolve` API
+    func resolveSoundCloudURL(_ rawURLString: String) async throws -> SCResolvedEntity {
+        var targetString = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Для коротких ссылок on.soundcloud.com сначала раскрываем редирект
+        if targetString.lowercased().contains("on.soundcloud.com"),
+           let shortURL = URL(string: targetString) {
+            var req = URLRequest(url: shortURL)
+            req.httpMethod = "GET"
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            if let (_, response) = try? await ProxyURLSessionManager.shared.session.data(for: req),
+               let finalURL = response.url?.absoluteString,
+               finalURL.lowercased().contains("soundcloud.com") {
+                targetString = finalURL
+            }
+        }
+
+        let data = try await executeRequest(
+            method: "GET",
+            path: "/resolve",
+            fullURLString: nil,
+            query: [URLQueryItem(name: "url", value: targetString)],
+            requiresAuth: false,
+            allowClientIDRetry: true
+        )
+
+        struct KindProbe: Decodable { let kind: String? }
+        let kind = (try? JSONDecoder().decode(KindProbe.self, from: data))?.kind?.lowercased() ?? ""
+
+        switch kind {
+        case "track":
+            let track = try JSONDecoder().decode(SCTrack.self, from: data)
+            return .track(track)
+        case "playlist":
+            let playlist = try JSONDecoder().decode(SCPlaylist.self, from: data)
+            return .playlist(playlist)
+        case "user":
+            let user = try JSONDecoder().decode(SCUser.self, from: data)
+            return .user(user)
+        default:
+            if let track = try? JSONDecoder().decode(SCTrack.self, from: data), track.id > 0 {
+                return .track(track)
+            }
+            if let playlist = try? JSONDecoder().decode(SCPlaylist.self, from: data), playlist.id > 0 {
+                return .playlist(playlist)
+            }
+            throw SoundCloudAPIError.notFound(targetString)
+        }
+    }
+
+    /// Загружает и ресемплирует волну SoundCloud (`track.waveform_url`) в `barCount` нормализованных столбиков (0.12...1.0)
+    private var waveformCache: [String: [CGFloat]] = [:]
+
+    func fetchWaveformBars(from urlString: String, barCount: Int = 55) async -> [CGFloat]? {
+        if let cached = waveformCache[urlString] {
+            return cached
+        }
+        guard let url = URL(string: urlString) else { return nil }
+        do {
+            let (data, _) = try await ProxyURLSessionManager.shared.session.data(from: url)
+            let bars: [CGFloat]? = await Task.detached(priority: .utility) {
+                guard let decoded = try? JSONDecoder().decode(SCWaveformData.self, from: data),
+                      let samples = decoded.samples, !samples.isEmpty else {
+                    return nil
+                }
+                let maxSample = max(1, samples.max() ?? 100)
+                let count = max(10, barCount)
+                var result: [CGFloat] = []
+                result.reserveCapacity(count)
+
+                let bucketSize = Double(samples.count) / Double(count)
+                for i in 0..<count {
+                    let start = Int(Double(i) * bucketSize)
+                    let end = min(samples.count, max(start + 1, Int(Double(i + 1) * bucketSize)))
+                    let slice = samples[start..<end]
+                    let avg = Double(slice.reduce(0, +)) / Double(max(1, slice.count))
+                    let norm = CGFloat(avg / Double(maxSample))
+                    result.append(min(1.0, max(0.14, norm)))
+                }
+                return result
+            }.value
+
+            if let bars {
+                waveformCache[urlString] = bars
+            }
+            return bars
+        } catch {
+            return nil
+        }
     }
 
     // MARK: - Поиск

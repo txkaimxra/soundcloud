@@ -19,6 +19,7 @@ settings:
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     ENABLE_BITCODE: NO
+    CURRENT_PROJECT_VERSION: "1"
 
 targets:
   SCMusic:
@@ -31,13 +32,13 @@ targets:
     info:
       path: Resources/Info.plist
       properties:
-        CFBundleDisplayName: SCMusic
-        CFBundleName: SCMusic
+        CFBundleDisplayName: SoundCloud+
+        CFBundleName: SoundCloud+
         CFBundleDevelopmentRegion: ru
         CFBundleLocalizations:
           - ru
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
         UILaunchScreen:
           UIColorName: ""
