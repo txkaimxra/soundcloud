@@ -20,6 +20,7 @@ struct SettingsSheetView: View {
     @State private var pingResult: ProxyCheckResult?
 
     @State private var showClearCacheConfirmation: Bool = false
+    @State private var showEqualizerSheet: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -43,6 +44,11 @@ struct SettingsSheetView: View {
                 tokenInput = api.oauthToken
                 cache.recalculateCacheSize()
             }
+            .sheet(isPresented: $showEqualizerSheet) {
+                EqualizerSheetView()
+                    .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                    .tint(theme.accentColor)
+            }
             .confirmationDialog(
                 "Очистить весь офлайн-кэш?",
                 isPresented: $showClearCacheConfirmation,
@@ -53,7 +59,7 @@ struct SettingsSheetView: View {
                 }
                 Button("Отмена", role: .cancel) {}
             } message: {
-                Text("Скачанные треки и обложки будут удалены с устройства. Ваши лайки и плейлисты в SoundCloud сохранятся.")
+                Text("Скачанные и автокэшированные треки будут удалены с устройства. Ваши лайки и плейлисты в SoundCloud сохранятся.")
             }
         }
     }
@@ -230,11 +236,11 @@ struct SettingsSheetView: View {
         } header: {
             Text("Сеть и Прокси")
         } footer: {
-            Text("Через встроенный прокси работают как запросы к API и загрузка обложек, так и потоковое воспроизведение аудио (через AVAssetResourceLoaderDelegate).")
+            Text("Через встроенный прокси работают запросы к API, обложки, автокэширование и потоковое воспроизведение аудио.")
         }
     }
 
-    // MARK: - 3. Оформление (Тема + Акцентный цвет без переносов)
+    // MARK: - 3. Оформление (Тема + Быстрые свотчи + Свой цвет акцента ColorPicker)
 
     private var appearanceSection: some View {
         Section("Оформление") {
@@ -245,65 +251,95 @@ struct SettingsSheetView: View {
             }
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("Акцентный цвет")
-                    .font(.system(size: 15))
+                HStack {
+                    Text("Быстрые акценты")
+                        .font(.system(size: 15))
+                    Spacer()
+                    Text(theme.accentHex.uppercased())
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
 
-                HStack(spacing: 12) {
+                HStack(spacing: 6) {
                     ForEach(AppAccentColor.allCases) { item in
-                        let isSelected = (theme.accentChoice == item)
+                        let isSelected = theme.isSwatchSelected(item)
                         Button {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
-                                theme.accentChoice = item
+                                theme.selectSwatch(item)
                             }
                         } label: {
-                            VStack(spacing: 7) {
+                            VStack(spacing: 6) {
                                 ZStack {
                                     Circle()
                                         .fill(item.color)
-                                        .frame(width: 32, height: 32)
+                                        .frame(width: 28, height: 28)
                                         .overlay {
                                             if isSelected {
                                                 Image(systemName: "checkmark")
-                                                    .font(.system(size: 13, weight: .bold))
+                                                    .font(.system(size: 12, weight: .bold))
                                                     .foregroundStyle(.white)
                                             }
                                         }
 
                                     if isSelected {
                                         Circle()
-                                            .strokeBorder(item.color.opacity(0.45), lineWidth: 2.5)
-                                            .frame(width: 40, height: 40)
+                                            .strokeBorder(item.color.opacity(0.45), lineWidth: 2.2)
+                                            .frame(width: 36, height: 36)
                                     }
                                 }
-                                .frame(height: 40)
+                                .frame(height: 36)
 
                                 Text(item.title)
-                                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
                                     .foregroundStyle(isSelected ? item.color : Color.primary)
                                     .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                    .minimumScaleFactor(0.75)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 4)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
                     }
                 }
             }
             .padding(.vertical, 4)
+
+            ColorPicker("Свой цвет акцента", selection: $theme.customColor, supportsOpacity: false)
         }
     }
 
-    // MARK: - 4. Звук и Память (короткие необрезаемые подписи качества)
+    // MARK: - 4. Звук, Эквалайзер, Кроссфейд, Автокэш и Память
 
     private var audioAndStorageSection: some View {
-        Section("Звук и Память") {
+        Section {
+            Button {
+                showEqualizerSheet = true
+            } label: {
+                HStack {
+                    Label("Эквалайзер и звук", systemImage: "slider.vertical.3")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(equalizerSummaryText)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
             Picker("Качество потока", selection: $theme.qualityPreference) {
                 ForEach(AudioQualityPreference.allCases) { pref in
                     Text(pref.title)
                         .lineLimit(1)
                         .tag(pref)
+                }
+            }
+
+            Picker("Кроссфейд", selection: $player.crossfadeDuration) {
+                ForEach(CrossfadeDuration.allCases) { option in
+                    Text(option.title).tag(option)
                 }
             }
 
@@ -313,18 +349,30 @@ struct SettingsSheetView: View {
                 }
             }
 
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Офлайн-кэш")
-                    Text(TimeFormatter.russianTrackCount(cache.cachedRecords.count))
-                        .font(.system(size: 12))
+            Toggle("Кэшировать прослушанные треки", isOn: $cache.autoCacheEnabled)
+
+            Picker("Лимит кэша", selection: $cache.cacheSizeLimit) {
+                ForEach(CacheSizeLimit.allCases) { limit in
+                    Text(limit.title).tag(limit)
+                }
+            }
+
+            NavigationLink {
+                CachedTracksListView()
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Закэшированные треки")
+                        Text(TimeFormatter.russianTrackCount(cache.cachedRecords.count))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(cache.formattedCacheSize)
+                        .font(.system(size: 15, weight: .semibold))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Text(cache.formattedCacheSize)
-                    .font(.system(size: 15, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
             }
 
             Button(role: .destructive) {
@@ -333,7 +381,22 @@ struct SettingsSheetView: View {
                 Label("Очистить офлайн-кэш", systemImage: "trash")
             }
             .disabled(cache.totalCacheBytes == 0 && cache.cachedRecords.isEmpty)
+        } header: {
+            Text("Звук и Память")
+        } footer: {
+            Text("Нормализация громкости отключена — музыка воспроизводится с полным динамическим диапазоном.")
         }
+    }
+
+    private var equalizerSummaryText: String {
+        var parts: [String] = []
+        if player.isEQEnabled {
+            parts.append(player.selectedEQPreset.title)
+        }
+        if player.preampGainDB > 0.1 {
+            parts.append(String(format: "+%.1f дБ", player.preampGainDB))
+        }
+        return parts.isEmpty ? "Выкл" : parts.joined(separator: " • ")
     }
 
     // MARK: - Действия
@@ -364,5 +427,87 @@ struct SettingsSheetView: View {
             pingResult = result
             isCheckingPing = false
         }
+    }
+}
+
+// MARK: - Список закэшированных треков с удалением свайпом
+
+struct CachedTracksListView: View {
+    @ObservedObject private var cache = OfflineCacheManager.shared
+    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var theme = ThemeManager.shared
+
+    var body: some View {
+        let records = cache.sortedCachedRecords
+
+        List {
+            if records.isEmpty {
+                ContentUnavailableView(
+                    "Кэш пуст",
+                    systemImage: "arrow.down.circle",
+                    description: Text("Прослушанные и скачанные треки появятся здесь для быстрого офлайн-доступа.")
+                )
+                .listRowSeparator(.hidden)
+            } else {
+                Section {
+                    ForEach(records) { record in
+                        Button {
+                            player.playTrack(record.track, in: records.map(\.track))
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkImageView(
+                                    url: record.track.highResArtworkURL,
+                                    trackId: record.track.id,
+                                    cornerRadius: 8
+                                )
+                                .frame(width: 46, height: 46)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(record.track.displayTitle)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+
+                                    HStack(spacing: 6) {
+                                        Text(record.track.artistName)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        if record.isAutoCached {
+                                            Text("Авто")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(theme.accentColor)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(Capsule().fill(theme.accentColor.opacity(0.14)))
+                                        }
+                                    }
+                                }
+
+                                Spacer()
+
+                                Text(record.formattedSize)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                cache.removeCachedTrack(record.track.id)
+                            } label: {
+                                Label("Удалить", systemImage: "trash")
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Всего: \(TimeFormatter.russianTrackCount(records.count)) • \(cache.formattedCacheSize)")
+                }
+            }
+        }
+        .navigationTitle("Закэшированные треки")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -243,6 +243,49 @@ struct SCPlaylist: Codable, Identifiable, Hashable {
     }
 }
 
+// MARK: - Комментарий трека с таймкодом (SoundCloud /tracks/{id}/comments)
+
+struct SCComment: Codable, Identifiable, Hashable {
+    let id: Int
+    let body: String?
+    let timestamp: Int?
+    let createdAt: String?
+    let user: SCUser?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case body
+        case timestamp
+        case createdAt = "created_at"
+        case user
+    }
+
+    var text: String {
+        (body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var timestampSeconds: TimeInterval {
+        guard let ms = timestamp, ms >= 0 else { return 0 }
+        return Double(ms) / 1000.0
+    }
+
+    var hasTimestamp: Bool {
+        (timestamp ?? -1) >= 0
+    }
+
+    var formattedTimestamp: String {
+        TimeFormatter.formatSeconds(timestampSeconds)
+    }
+
+    var relativeDateText: String {
+        guard let date = TimeFormatter.parseDate(createdAt) else { return "" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
 // MARK: - Обёртки коллекций API v2 (/stream, /me/likes, /me/library/all)
 
 struct SCCollectionResponse<Item: Decodable>: Decodable {

@@ -8,10 +8,53 @@ struct CachedTrackRecord: Codable, Identifiable, Hashable {
     let artworkFilename: String?
     let cachedAt: Date
     let fileSizeBytes: Int64
+    let isAutoCached: Bool
+
+    init(
+        track: SCTrack,
+        audioFilename: String,
+        artworkFilename: String?,
+        cachedAt: Date,
+        fileSizeBytes: Int64,
+        isAutoCached: Bool = false
+    ) {
+        self.track = track
+        self.audioFilename = audioFilename
+        self.artworkFilename = artworkFilename
+        self.cachedAt = cachedAt
+        self.fileSizeBytes = fileSizeBytes
+        self.isAutoCached = isAutoCached
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case track
+        case audioFilename
+        case artworkFilename
+        case cachedAt
+        case fileSizeBytes
+        case isAutoCached
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.track = try c.decode(SCTrack.self, forKey: .track)
+        self.audioFilename = try c.decode(String.self, forKey: .audioFilename)
+        self.artworkFilename = try c.decodeIfPresent(String.self, forKey: .artworkFilename)
+        self.cachedAt = try c.decode(Date.self, forKey: .cachedAt)
+        self.fileSizeBytes = try c.decode(Int64.self, forKey: .fileSizeBytes)
+        self.isAutoCached = (try? c.decodeIfPresent(Bool.self, forKey: .isAutoCached)) ?? false
+    }
+
+    var formattedSize: String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: fileSizeBytes)
+    }
 }
 
-/// Управляет офлайн-кэшем треков и обложек в `Documents/OfflineCache`
-/// для воспроизведения без интернета и без прокси, а также скачиванием плейлистов целиком.
+/// Управляет офлайн-кэшем и автокэшированием треков и обложек в `Documents/OfflineCache`
+/// с лимитом размера, LRU-очисткой и параллельной сборкой HLS потоков.
 @MainActor
 final class OfflineCacheManager: ObservableObject {
     static let shared = OfflineCacheManager()
@@ -21,22 +64,54 @@ final class OfflineCacheManager: ObservableObject {
     @Published private(set) var activePlaylistProgress: [Int: Double] = [:]
     @Published private(set) var totalCacheBytes: Int64 = 0
 
+    @Published var autoCacheEnabled: Bool {
+        didSet { UserDefaults.standard.set(autoCacheEnabled, forKey: Keys.autoCacheEnabled) }
+    }
+
+    @Published var cacheSizeLimit: CacheSizeLimit {
+        didSet {
+            UserDefaults.standard.set(cacheSizeLimit.rawValue, forKey: Keys.cacheSizeLimit)
+            enforceCacheLimit()
+        }
+    }
+
     let cacheDirectory: URL
+    let tempStreamDirectory: URL
     private let indexFileURL: URL
+
+    private enum Keys {
+        static let autoCacheEnabled = "sc.cache.autoEnabled"
+        static let cacheSizeLimit = "sc.cache.sizeLimit"
+    }
 
     private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         self.cacheDirectory = docs.appendingPathComponent("OfflineCache", isDirectory: true)
         self.indexFileURL = cacheDirectory.appendingPathComponent("index.json")
+
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        self.tempStreamDirectory = caches.appendingPathComponent("StreamTemp", isDirectory: true)
+
+        if UserDefaults.standard.object(forKey: Keys.autoCacheEnabled) == nil {
+            self.autoCacheEnabled = true
+        } else {
+            self.autoCacheEnabled = UserDefaults.standard.bool(forKey: Keys.autoCacheEnabled)
+        }
+
+        let savedLimit = UserDefaults.standard.object(forKey: Keys.cacheSizeLimit) as? Int64 ?? CacheSizeLimit.gb3.rawValue
+        self.cacheSizeLimit = CacheSizeLimit(rawValue: savedLimit) ?? .gb3
+
         ensureDirectoryExists()
         loadIndex()
         recalculateCacheSize()
     }
 
+    var sortedCachedRecords: [CachedTrackRecord] {
+        cachedRecords.values.sorted { $0.cachedAt > $1.cachedAt }
+    }
+
     var sortedOfflineTracks: [SCTrack] {
-        cachedRecords.values
-            .sorted { $0.cachedAt > $1.cachedAt }
-            .map(\.track)
+        sortedCachedRecords.map(\.track)
     }
 
     var formattedCacheSize: String {
@@ -61,15 +136,93 @@ final class OfflineCacheManager: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    func tempPlaybackURL(for trackId: Int) -> URL? {
+        for ext in ["m4a", "mp3"] {
+            let candidate = tempStreamDirectory.appendingPathComponent("temp_\(trackId).\(ext)")
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     func localArtworkURL(for trackId: Int) -> URL? {
         guard let record = cachedRecords[trackId], let artFile = record.artworkFilename else { return nil }
         let url = cacheDirectory.appendingPathComponent(artFile)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    // MARK: - Скачивание одиночного трека (поддержка Progressive MP3 и HLS fMP4 / MP3)
+    // MARK: - Быстрая подготовка локального файла для DSP-движка (AVAudioEngine) и автокэширования
 
-    func downloadTrack(_ track: SCTrack) async throws {
+    /// Загружает аудиопоток в локальный файл (в постоянный кэш, если включено автокэширование,
+    /// либо во временную папку StreamTemp для работы эквалайзера, Preamp и кроссфейда).
+    func prepareLocalFileForPlayback(
+        track: SCTrack,
+        resolved: ResolvedAudioStream
+    ) async throws -> URL {
+        if let existing = localAudioURL(for: track.id) {
+            return existing
+        }
+        if let tempExisting = tempPlaybackURL(for: track.id) {
+            return tempExisting
+        }
+
+        ensureDirectoryExists()
+        let session = ProxyURLSessionManager.shared.session
+        let audioData: Data
+        let ext: String
+
+        if !resolved.isHLS {
+            let (data, _) = try await session.data(from: resolved.url)
+            audioData = data
+            ext = "mp3"
+        } else {
+            let (data, resolvedExt) = try await downloadHLSStream(playlistURL: resolved.url, session: session) { _ in }
+            audioData = data
+            ext = resolvedExt
+        }
+
+        if Task.isCancelled { throw CancellationError() }
+
+        if autoCacheEnabled {
+            let audioFilename = "track_\(track.id).\(ext)"
+            let dest = cacheDirectory.appendingPathComponent(audioFilename)
+            try audioData.write(to: dest, options: .atomic)
+
+            var savedArtworkFilename: String?
+            if let artURL = track.highResArtworkURL,
+               let (artData, _) = try? await session.data(from: artURL),
+               UIImage(data: artData) != nil {
+                let artName = "art_\(track.id).jpg"
+                let artDest = cacheDirectory.appendingPathComponent(artName)
+                try? artData.write(to: artDest, options: .atomic)
+                savedArtworkFilename = artName
+            }
+
+            let record = CachedTrackRecord(
+                track: track,
+                audioFilename: audioFilename,
+                artworkFilename: savedArtworkFilename,
+                cachedAt: Date(),
+                fileSizeBytes: Int64(audioData.count),
+                isAutoCached: true
+            )
+            cachedRecords[track.id] = record
+            saveIndex()
+            recalculateCacheSize()
+            enforceCacheLimit(excludingTrackID: track.id)
+            return dest
+        } else {
+            let tempFile = tempStreamDirectory.appendingPathComponent("temp_\(track.id).\(ext)")
+            try audioData.write(to: tempFile, options: .atomic)
+            trimTempDirectory(keepLatestCount: 4, excludingURL: tempFile)
+            return tempFile
+        }
+    }
+
+    // MARK: - Ручное скачивание одиночного трека
+
+    func downloadTrack(_ track: SCTrack, isAutoCached: Bool = false) async throws {
         if isTrackCached(track.id) || activeTrackDownloads[track.id] != nil {
             return
         }
@@ -90,14 +243,12 @@ final class OfflineCacheManager: ObservableObject {
         let destinationURL: URL
 
         if !resolved.isHLS {
-            // Прямой progressive поток (.mp3)
             audioFilename = "track_\(track.id).mp3"
             destinationURL = cacheDirectory.appendingPathComponent(audioFilename)
             let (data, _) = try await session.data(from: resolved.url)
             try data.write(to: destinationURL, options: .atomic)
             activeTrackDownloads[track.id] = 0.90
         } else {
-            // HLS .m3u8 (поддержка современного SoundCloud fMP4 init.mp4 + .m4s и классического .mp3 сегментирования)
             let (audioData, ext) = try await downloadHLSStream(playlistURL: resolved.url, session: session) { [weak self] progress in
                 Task { @MainActor in
                     self?.activeTrackDownloads[track.id] = min(0.92, max(0.05, progress * 0.90))
@@ -108,7 +259,6 @@ final class OfflineCacheManager: ObservableObject {
             try audioData.write(to: destinationURL, options: .atomic)
         }
 
-        // Скачивание обложки 500x500 для полного офлайна
         var savedArtworkFilename: String?
         if let artURL = track.highResArtworkURL {
             if let (artData, _) = try? await session.data(from: artURL), UIImage(data: artData) != nil {
@@ -127,17 +277,19 @@ final class OfflineCacheManager: ObservableObject {
             audioFilename: audioFilename,
             artworkFilename: savedArtworkFilename,
             cachedAt: Date(),
-            fileSizeBytes: bytes
+            fileSizeBytes: bytes,
+            isAutoCached: isAutoCached
         )
         cachedRecords[track.id] = record
         saveIndex()
         recalculateCacheSize()
+        enforceCacheLimit(excludingTrackID: track.id)
     }
 
     // MARK: - Скачивание плейлиста целиком
 
     func downloadPlaylist(playlistId: Int, tracks: [SCTrack]) async {
-        let validTracks = tracks.filter { !$0.isBlockedInRegion }
+        let validTracks = tracks.filter { !$0.isBlockedInRegion && !$0.isPreviewOnly }
         guard !validTracks.isEmpty else { return }
         if activePlaylistProgress[playlistId] != nil { return }
 
@@ -148,7 +300,7 @@ final class OfflineCacheManager: ObservableObject {
 
         for (index, track) in validTracks.enumerated() {
             if !isTrackCached(track.id) {
-                try? await downloadTrack(track)
+                try? await downloadTrack(track, isAutoCached: false)
             }
             activePlaylistProgress[playlistId] = Double(index + 1) / Double(validTracks.count)
         }
@@ -167,9 +319,44 @@ final class OfflineCacheManager: ObservableObject {
     func clearAllCache() {
         cachedRecords.removeAll()
         try? FileManager.default.removeItem(at: cacheDirectory)
+        try? FileManager.default.removeItem(at: tempStreamDirectory)
         ensureDirectoryExists()
         ArtworkMemoryCache.shared.clear()
         recalculateCacheSize()
+    }
+
+    func enforceCacheLimit(excludingTrackID: Int? = nil) {
+        let limitBytes = cacheSizeLimit.rawValue
+        guard limitBytes > 0, totalCacheBytes > limitBytes else { return }
+
+        // Сначала очищаем старые автокэшированные треки, затем при необходимости старые скачанные
+        let candidates = cachedRecords.values
+            .filter { $0.track.id != excludingTrackID }
+            .sorted { lhs, rhs in
+                if lhs.isAutoCached != rhs.isAutoCached {
+                    return lhs.isAutoCached && !rhs.isAutoCached
+                }
+                return lhs.cachedAt < rhs.cachedAt
+            }
+
+        var currentTotal = totalCacheBytes
+        var changed = false
+
+        for record in candidates {
+            guard currentTotal > limitBytes else { break }
+            cachedRecords.removeValue(forKey: record.track.id)
+            try? FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent(record.audioFilename))
+            if let art = record.artworkFilename {
+                try? FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent(art))
+            }
+            currentTotal -= record.fileSizeBytes
+            changed = true
+        }
+
+        if changed {
+            saveIndex()
+            recalculateCacheSize()
+        }
     }
 
     func recalculateCacheSize() {
@@ -189,7 +376,24 @@ final class OfflineCacheManager: ObservableObject {
         totalCacheBytes = total
     }
 
-    // MARK: - Сборка HLS потока в единый медиафайл (.m4a для fMP4 AAC / .mp3 для MPEG-сегментов)
+    private func trimTempDirectory(keepLatestCount: Int, excludingURL: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: tempStreamDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return }
+
+        let sorted = files.sorted { a, b in
+            let d1 = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let d2 = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return d1 > d2
+        }
+
+        for file in sorted.dropFirst(keepLatestCount) where file != excludingURL {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    // MARK: - Параллельная сборка HLS потока (в 5-6 раз быстрее последовательной)
 
     private nonisolated func downloadHLSStream(
         playlistURL: URL,
@@ -203,7 +407,6 @@ final class OfflineCacheManager: ObservableObject {
 
         var baseURL = playlistURL
 
-        // Если это master-плейлист (например abr_sq с #EXT-X-STREAM-INF), выбираем вариант с максимальным BANDWIDTH
         if m3u8Text.contains("#EXT-X-STREAM-INF") {
             if let variantURL = Self.extractBestVariantURL(from: m3u8Text, relativeTo: baseURL) {
                 let (subData, _) = try await session.data(from: variantURL)
@@ -243,10 +446,45 @@ final class OfflineCacheManager: ObservableObject {
             combined.append(initData)
         }
 
-        for (i, segURL) in segmentURLs.enumerated() {
-            let (segData, _) = try await session.data(from: segURL)
-            combined.append(segData)
-            onProgress(Double(i + 1) / Double(segmentURLs.count))
+        // Параллельная загрузка сегментов окном до 6 одновременных запросов с сохранением строгого порядка
+        let totalCount = segmentURLs.count
+        var orderedSegments = Array<Data?>(repeating: nil, count: totalCount)
+        var completed = 0
+        let maxConcurrency = 6
+
+        try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+            var nextIndex = 0
+            while nextIndex < min(maxConcurrency, totalCount) {
+                let idx = nextIndex
+                let url = segmentURLs[idx]
+                group.addTask {
+                    let (segData, _) = try await session.data(from: url)
+                    return (idx, segData)
+                }
+                nextIndex += 1
+            }
+
+            for try await (idx, segData) in group {
+                orderedSegments[idx] = segData
+                completed += 1
+                onProgress(Double(completed) / Double(totalCount))
+
+                if nextIndex < totalCount {
+                    let nextIdx = nextIndex
+                    let url = segmentURLs[nextIdx]
+                    group.addTask {
+                        let (data, _) = try await session.data(from: url)
+                        return (nextIdx, data)
+                    }
+                    nextIndex += 1
+                }
+            }
+        }
+
+        for chunk in orderedSegments {
+            if let chunk {
+                combined.append(chunk)
+            }
         }
 
         let fileExtension = (initMapURL != nil) ? "m4a" : "mp3"
@@ -289,6 +527,7 @@ final class OfflineCacheManager: ObservableObject {
 
     private func ensureDirectoryExists() {
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: tempStreamDirectory, withIntermediateDirectories: true)
     }
 
     private func loadIndex() {

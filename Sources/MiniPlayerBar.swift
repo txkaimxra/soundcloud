@@ -1,13 +1,16 @@
 import SwiftUI
+import UIKit
 
 /// Нативный мини-плеер внутри `.tabViewBottomAccessory` (iOS 26 Liquid Glass).
-/// Автоматически адаптирует компоновку между `.expanded` (над таббаром) и `.inline` (при сворачивании таббара при прокрутке).
+/// Поддерживает горизонтальный свайп влево/вправо для переключения треков с тактильным откликом.
 struct MiniPlayerBar: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var theme = ThemeManager.shared
 
     let onExpand: () -> Void
+
+    @State private var swipeOffset: CGFloat = 0
 
     private var isInline: Bool {
         placement == .inline
@@ -59,6 +62,7 @@ struct MiniPlayerBar: View {
                         }
                     }
                 }
+                .offset(x: swipeOffset)
             } else {
                 Text("Не исполняется")
                     .font(.system(size: isInline ? 13 : 15, weight: .medium))
@@ -114,5 +118,35 @@ struct MiniPlayerBar: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onExpand()
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20)
+                .onChanged { value in
+                    guard hasTrack else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if abs(dx) > abs(dy) * 1.3 {
+                        swipeOffset = max(-36, min(36, dx * 0.35))
+                    }
+                }
+                .onEnded { value in
+                    guard hasTrack else {
+                        swipeOffset = 0
+                        return
+                    }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if abs(dx) > abs(dy) * 1.3 && abs(dx) > 44 {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        if dx < 0 {
+                            player.playNextTrack()
+                        } else {
+                            player.playPreviousTrack()
+                        }
+                    }
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                        swipeOffset = 0
+                    }
+                }
+        )
     }
 }

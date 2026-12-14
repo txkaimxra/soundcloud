@@ -10,12 +10,13 @@ enum SoundCloudAPIError: LocalizedError {
     case streamNotFound404
     case drmProtectedTrack
     case trackBlockedInRegion
+    case previewOnlyTrack
     case httpError(Int, String)
     case networkError(String)
 
     var isSkippableTrackError: Bool {
         switch self {
-        case .noPlayableStream, .streamNotFound404, .drmProtectedTrack, .trackBlockedInRegion:
+        case .noPlayableStream, .streamNotFound404, .drmProtectedTrack, .trackBlockedInRegion, .previewOnlyTrack:
             return true
         default:
             return false
@@ -42,6 +43,8 @@ enum SoundCloudAPIError: LocalizedError {
             return "Трек защищён DRM правообладателя и не имеет открытого аудиопотока."
         case .trackBlockedInRegion:
             return "Этот трек недоступен в текущем регионе. Попробуйте включить прокси другой страны."
+        case .previewOnlyTrack:
+            return "Трек доступен только как 30-секундное превью (Go+)."
         case .httpError(let code, let details):
             return "Ошибка сервера SoundCloud (HTTP \(code))\(details.isEmpty ? "" : ": \(details)")."
         case .networkError(let reason):
@@ -69,6 +72,7 @@ final class SoundCloudAPI: ObservableObject {
     @Published private(set) var currentUser: SCUser?
     @Published private(set) var likedTracks: [SCTrack] = []
     @Published private(set) var likedTrackIDs: Set<Int> = []
+    @Published private(set) var repostedTrackIDs: Set<Int> = []
     @Published private(set) var playlists: [SCPlaylist] = []
     @Published private(set) var followedArtists: [SCUser] = []
     @Published private(set) var streamItems: [SCStreamItem] = []
@@ -479,6 +483,43 @@ final class SoundCloudAPI: ObservableObject {
         return response.collection
     }
 
+    /// Загружает таймкод-комментарии трека (`/tracks/{id}/comments`)
+    func fetchTrackComments(trackID: Int, limit: Int = 60) async throws -> [SCComment] {
+        let response: SCCollectionResponse<SCComment> = try await requestJSON(
+            path: "/tracks/\(trackID)/comments",
+            query: [
+                URLQueryItem(name: "threaded", value: "0"),
+                URLQueryItem(name: "filter_replies", value: "0"),
+                URLQueryItem(name: "limit", value: "\(limit)")
+            ],
+            requiresAuth: isAuthenticated
+        )
+        return response.collection
+            .filter { !$0.text.isEmpty }
+            .sorted { ($0.timestamp ?? Int.max) < ($1.timestamp ?? Int.max) }
+    }
+
+    /// Репост трека в поток (`PUT /e1/me/track_reposts/{id}`)
+    func repostTrack(trackID: Int) async throws {
+        guard isAuthenticated else {
+            throw SoundCloudAPIError.missingToken
+        }
+        do {
+            try await requestEmpty(
+                method: "PUT",
+                path: "/e1/me/track_reposts/\(trackID)",
+                requiresAuth: true
+            )
+        } catch SoundCloudAPIError.notFound(_) {
+            try await requestEmpty(
+                method: "PUT",
+                path: "/me/track_reposts/\(trackID)",
+                requiresAuth: true
+            )
+        }
+        repostedTrackIDs.insert(trackID)
+    }
+
     // MARK: - Поиск
 
     func searchTracks(query: String, limit: Int = 30) async throws -> [SCTrack] {
@@ -617,6 +658,9 @@ final class SoundCloudAPI: ObservableObject {
         }
 
         let fullStreams = clearTranscodings.filter { $0.snipped != true }
+        if fullStreams.isEmpty && (workingTrack.isPreviewOnly || clearTranscodings.allSatisfy({ $0.snipped == true })) {
+            throw SoundCloudAPIError.previewOnlyTrack
+        }
         let pool = fullStreams.isEmpty ? clearTranscodings : fullStreams
 
         func score(_ t: SCTranscoding) -> Int {

@@ -241,6 +241,12 @@ struct TrackRowView: View {
             Label("Добавить в конец очереди", systemImage: "text.append")
         }
 
+        Button {
+            player.startTrackRadio(from: track)
+        } label: {
+            Label("Радио по треку", systemImage: "dot.radiowaves.left.and.right")
+        }
+
         Divider()
 
         Button {
@@ -250,6 +256,19 @@ struct TrackRowView: View {
                 isLiked ? "Удалить из «Любимых треков»" : "Добавить в «Любимые треки»",
                 systemImage: isLiked ? "heart.slash" : "heart"
             )
+        }
+
+        Button {
+            Task {
+                do {
+                    try await api.repostTrack(trackID: track.id)
+                    player.showToast("Репост опубликован в поток")
+                } catch {
+                    player.showToast(error.localizedDescription)
+                }
+            }
+        } label: {
+            Label("Репостнуть в поток", systemImage: "arrow.2.squarepath")
         }
 
         if isOffline {

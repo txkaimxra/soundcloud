@@ -97,6 +97,11 @@ enum ColorExtractor {
             .filter { $0.weightSum > 0.01 }
             .sorted { $0.weightSum > $1.weightSum }
 
+        // Отдаём приоритет хроматическим оттенкам, чтобы фон не скатывался в грязно-серый
+        let chromatic = buckets.prefix(12)
+            .filter { $0.weightSum > 0.05 }
+            .sorted { $0.weightSum > $1.weightSum }
+
         func makeAdjustedColor(
             from bucket: Bucket,
             targetBrightness: ClosedRange<CGFloat>,
@@ -112,26 +117,32 @@ enum ColorExtractor {
             var v: CGFloat = 0
             UIColor(red: r, green: g, blue: b, alpha: 1.0).getHue(&h, saturation: &s, brightness: &v, alpha: nil)
 
-            let adjustedH = (h + hueShift).truncatingRemainder(dividingBy: 1.0)
+            // Для монохромных обложек (как Interstellar) даём благородный глубокий сланцево-синий оттенок вместо мутного серого
+            let isMonochrome = s < 0.09
+            let baseHue: CGFloat = isMonochrome ? 0.56 : h
+            let adjustedH = (baseHue + hueShift).truncatingRemainder(dividingBy: 1.0)
             let positiveH = adjustedH < 0 ? adjustedH + 1.0 : adjustedH
-            let adjustedS = s < 0.08 ? s : max(minSaturation, min(0.94, s * 1.18))
+            let adjustedS: CGFloat = isMonochrome
+                ? min(0.26, max(0.14, s + 0.16))
+                : max(minSaturation, min(0.95, s * 1.28))
             let adjustedV = min(targetBrightness.upperBound, max(targetBrightness.lowerBound, v))
             return Color(UIColor(hue: positiveH, saturation: adjustedS, brightness: adjustedV, alpha: 1.0))
         }
 
         let palette: ExtractedPalette
-        if sorted.isEmpty {
+        let sourceList = chromatic.isEmpty ? sorted : chromatic
+        if sourceList.isEmpty {
             palette = .fallback
         } else {
-            let b0 = sorted[0]
-            let b1 = sorted.count > 1 ? sorted[1] : b0
-            let b2 = sorted.count > 2 ? sorted[2] : b1
+            let b0 = sourceList[0]
+            let b1 = sourceList.count > 1 ? sourceList[1] : b0
+            let b2 = sourceList.count > 2 ? sourceList[2] : b1
 
             palette = ExtractedPalette(
-                primary: makeAdjustedColor(from: b0, targetBrightness: 0.36...0.72, minSaturation: 0.42),
-                secondary: makeAdjustedColor(from: b1, targetBrightness: 0.20...0.48, minSaturation: 0.34, hueShift: sorted.count == 1 ? 0.06 : 0),
-                accent: makeAdjustedColor(from: b2, targetBrightness: 0.42...0.76, minSaturation: 0.46, hueShift: sorted.count < 3 ? -0.06 : 0),
-                deep: makeAdjustedColor(from: b0, targetBrightness: 0.10...0.22, minSaturation: 0.35)
+                primary: makeAdjustedColor(from: b0, targetBrightness: 0.34...0.64, minSaturation: 0.48),
+                secondary: makeAdjustedColor(from: b1, targetBrightness: 0.22...0.46, minSaturation: 0.40, hueShift: sourceList.count == 1 ? 0.05 : 0),
+                accent: makeAdjustedColor(from: b2, targetBrightness: 0.40...0.72, minSaturation: 0.52, hueShift: sourceList.count < 3 ? -0.05 : 0),
+                deep: makeAdjustedColor(from: b0, targetBrightness: 0.11...0.22, minSaturation: 0.42)
             )
         }
 

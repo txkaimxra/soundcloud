@@ -28,26 +28,36 @@ enum AppThemeMode: String, CaseIterable, Identifiable {
 }
 
 enum AppAccentColor: String, CaseIterable, Identifiable {
+    case scOrange = "scOrange"
     case iosBlue = "iosBlue"
     case appleRed = "appleRed"
-    case scOrange = "scOrange"
+    case purple = "purple"
+    case emerald = "emerald"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .scOrange: return "Оранжевый"
         case .iosBlue: return "Синий"
         case .appleRed: return "Красный"
-        case .scOrange: return "Оранжевый"
+        case .purple: return "Фиолетовый"
+        case .emerald: return "Изумрудный"
+        }
+    }
+
+    var hexString: String {
+        switch self {
+        case .scOrange: return "#FF5500"
+        case .iosBlue: return "#007AFF"
+        case .appleRed: return "#FA243C"
+        case .purple: return "#AF52DE"
+        case .emerald: return "#10B981"
         }
     }
 
     var color: Color {
-        switch self {
-        case .iosBlue: return Color(hex: 0x007AFF)
-        case .appleRed: return Color(hex: 0xFA243C)
-        case .scOrange: return Color(hex: 0xFF5500)
-        }
+        Color(hexString: hexString) ?? Color(hex: 0x007AFF)
     }
 }
 
@@ -86,15 +96,15 @@ enum PlaybackSpeedPreset: Double, CaseIterable, Identifiable {
         switch self {
         case .slowed: return "Slowed (0.8x)"
         case .normal: return "Обычная (1.0x)"
-        case .nightcore: return "Nightcore (1.25x)"
+        case .nightcore: return "Sped Up (1.25x)"
         }
     }
 
     var playerBadge: String? {
         switch self {
-        case .slowed: return "0.8x SLOWED"
+        case .slowed: return "0.8x"
         case .normal: return nil
-        case .nightcore: return "1.25x NIGHTCORE"
+        case .nightcore: return "1.25x"
         }
     }
 
@@ -103,6 +113,42 @@ enum PlaybackSpeedPreset: Double, CaseIterable, Identifiable {
         case .normal: return .nightcore
         case .nightcore: return .slowed
         case .slowed: return .normal
+        }
+    }
+}
+
+enum CrossfadeDuration: Double, CaseIterable, Identifiable {
+    case off = 0
+    case two = 2
+    case four = 4
+    case six = 6
+
+    var id: Double { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "Выкл"
+        case .two: return "2 сек"
+        case .four: return "4 сек"
+        case .six: return "6 сек"
+        }
+    }
+}
+
+enum CacheSizeLimit: Int64, CaseIterable, Identifiable {
+    case gb1 = 1_073_741_824
+    case gb3 = 3_221_225_472
+    case gb5 = 5_368_709_120
+    case unlimited = 0
+
+    var id: Int64 { rawValue }
+
+    var title: String {
+        switch self {
+        case .gb1: return "1 ГБ"
+        case .gb3: return "3 ГБ"
+        case .gb5: return "5 ГБ"
+        case .unlimited: return "Без лимита"
         }
     }
 }
@@ -117,8 +163,9 @@ final class ThemeManager: ObservableObject {
         didSet { UserDefaults.standard.set(themeMode.rawValue, forKey: Keys.themeMode) }
     }
 
-    @Published var accentChoice: AppAccentColor {
-        didSet { UserDefaults.standard.set(accentChoice.rawValue, forKey: Keys.accentChoice) }
+    /// Храним выбранный акцентный цвет в формате HEX (#RRGGBB) через @AppStorage
+    @AppStorage("sc.accentHex") var accentHex: String = "#007AFF" {
+        willSet { objectWillChange.send() }
     }
 
     @Published var qualityPreference: AudioQualityPreference {
@@ -127,7 +174,7 @@ final class ThemeManager: ObservableObject {
 
     private enum Keys {
         static let themeMode = "sc.themeMode"
-        static let accentChoice = "sc.accentChoice"
+        static let legacyAccentChoice = "sc.accentChoice"
         static let qualityPreference = "sc.qualityPreference"
     }
 
@@ -135,15 +182,38 @@ final class ThemeManager: ObservableObject {
         let rawTheme = UserDefaults.standard.string(forKey: Keys.themeMode) ?? AppThemeMode.light.rawValue
         self.themeMode = AppThemeMode(rawValue: rawTheme) ?? .light
 
-        let rawAccent = UserDefaults.standard.string(forKey: Keys.accentChoice) ?? AppAccentColor.iosBlue.rawValue
-        self.accentChoice = AppAccentColor(rawValue: rawAccent) ?? .iosBlue
+        // Миграция со старого ключа accentChoice, если hex ещё не был сохранён
+        if UserDefaults.standard.string(forKey: "sc.accentHex") == nil,
+           let legacy = UserDefaults.standard.string(forKey: Keys.legacyAccentChoice),
+           let mapped = AppAccentColor(rawValue: legacy) {
+            self.accentHex = mapped.hexString
+        }
 
         let rawQuality = UserDefaults.standard.string(forKey: Keys.qualityPreference) ?? AudioQualityPreference.auto.rawValue
         self.qualityPreference = AudioQualityPreference(rawValue: rawQuality) ?? .auto
     }
 
     var accentColor: Color {
-        accentChoice.color
+        Color(hexString: accentHex) ?? Color(hex: 0x007AFF)
+    }
+
+    /// Двусторонний биндинг для нативного ColorPicker в настройках
+    var customColor: Color {
+        get { accentColor }
+        set {
+            let newHex = newValue.toHexString()
+            if newHex.uppercased() != accentHex.uppercased() {
+                accentHex = newHex
+            }
+        }
+    }
+
+    func selectSwatch(_ swatch: AppAccentColor) {
+        accentHex = swatch.hexString
+    }
+
+    func isSwatchSelected(_ swatch: AppAccentColor) -> Bool {
+        accentHex.uppercased() == swatch.hexString.uppercased()
     }
 
     func isDark(in systemScheme: ColorScheme) -> Bool {
@@ -175,6 +245,39 @@ extension Color {
         let g = Double((hex >> 8) & 0xFF) / 255.0
         let b = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: alpha)
+    }
+
+    init?(hexString: String) {
+        var cleaned = hexString.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else {
+            return nil
+        }
+        self.init(hex: value)
+    }
+
+    func toHexString() -> String {
+        let ui = UIColor(self)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        if ui.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let ri = Int(round(min(1, max(0, r)) * 255))
+            let gi = Int(round(min(1, max(0, g)) * 255))
+            let bi = Int(round(min(1, max(0, b)) * 255))
+            return String(format: "#%02X%02X%02X", ri, gi, bi)
+        }
+        if let cg = ui.cgColor.converted(to: CGColorSpaceCreateDeviceRGB(), intent: .defaultIntent, options: nil),
+           let comps = cg.components, comps.count >= 3 {
+            let ri = Int(round(min(1, max(0, comps[0])) * 255))
+            let gi = Int(round(min(1, max(0, comps[1])) * 255))
+            let bi = Int(round(min(1, max(0, comps[2])) * 255))
+            return String(format: "#%02X%02X%02X", ri, gi, bi)
+        }
+        return "#007AFF"
     }
 }
 
