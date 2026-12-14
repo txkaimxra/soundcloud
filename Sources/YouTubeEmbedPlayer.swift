@@ -4,6 +4,32 @@ import SwiftUI
 import UIKit
 import WebKit
 
+// MARK: - Модель варианта источника звука для автофоллбэка и ручного выбора («Выбрать источник звука»)
+
+struct AudioSourceOption: Identifiable, Equatable {
+    enum SourceKind: Equatable {
+        case soundCloud(SCTrack)
+        case youTube(videoID: String)
+    }
+
+    let id: String
+    let title: String
+    let channelName: String
+    let sourceLabel: String // "YouTube" или "SoundCloud"
+    let durationSeconds: TimeInterval
+    let score: Int
+    let kind: SourceKind
+
+    var formattedDuration: String {
+        TimeFormatter.formatSeconds(durationSeconds)
+    }
+
+    var isTopicOrOfficial: Bool {
+        let lower = channelName.lowercased()
+        return lower.contains("- topic") || lower.hasSuffix("topic") || title.lowercased().contains("official audio")
+    }
+}
+
 // MARK: - Слабая обёртка для WKScriptMessageHandler (предотвращает retain cycle WKUserContentController)
 
 private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
@@ -31,6 +57,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
     var onEnded: (() -> Void)?
     var onUnplayableError: (() -> Void)?
 
+    private(set) var activeVideoID: String?
     private var isIFrameAPIReady: Bool = false
     private var isBootstrapLoaded: Bool = false
     private var candidateVideoIDs: [String] = []
@@ -40,7 +67,16 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
     private var desiredVolumePercent: Int = 100
     private var isActiveSession: Bool = false
 
-    private var videoIDCache: [Int: [String]] = [:]
+    private var optionsCache: [Int: [AudioSourceOption]] = [:]
+
+    /// Жёсткий стоп-лист: если слова НЕТ в оригинальном названии трека на SC, но оно есть в названии видео или канала YouTube — кандидат отбрасывается.
+    nonisolated static let stopWords: [String] = [
+        "remix", "rmx", "flip", "edit", "bootleg", "mashup",
+        "slowed", "reverb", "sped up", "speed up", "nightcore",
+        "8d", "bass boosted", "instrumental", "type beat", "beat",
+        "karaoke", "cover", "live", "concert", "reaction",
+        "snippet", "teaser", "loop", "extended", "reprod", "tiktok"
+    ]
 
     private override init() {
         let config = WKWebViewConfiguration()
@@ -62,63 +98,193 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         self.webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     }
 
-    // MARK: - Поиск официального аудио / канала Topic на YouTube (±8 сек, исключая клипы и лайвы)
+    // MARK: - 1. Нормализация запроса (очистка мусора и удаление дубля артиста в названии)
 
-    func searchOfficialAudioVideoIDs(for track: SCTrack) async -> [String] {
-        if let cached = videoIDCache[track.id], !cached.isEmpty {
+    nonisolated static func normalizeTrackMetadata(rawTitle: String, rawArtist: String) -> (artist: String, title: String) {
+        func cleanPart(_ input: String) -> String {
+            var s = input
+            let bracketNoise = [
+                #"(?i)[\(\[\{]\s*(?:official\s*(?:audio|music\s*video|video|lyric\s*video|visualizer)?|explicit|clean|audio|hd|hq|4k|lyrics?|prod\.?[^\)\]\}]*|feat\.?[^\)\]\}]*|ft\.?[^\)\]\}]*)\s*[\)\]\}]"#
+            ]
+            for pat in bracketNoise {
+                if let rx = try? NSRegularExpression(pattern: pat) {
+                    s = rx.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: " ")
+                }
+            }
+
+            let inlineNoise = [
+                #"(?i)\b(?:prod\.?\s*by|prod\.?)\s+[^\-\|•]+"#,
+                #"(?i)\b(?:feat\.?|ft\.?|featuring)\s+[^\-\|•]+"#,
+                #"(?i)\b(?:official\s*audio|explicit|free\s*dl|out\s*now)\b"#
+            ]
+            for pat in inlineNoise {
+                if let rx = try? NSRegularExpression(pattern: pat) {
+                    s = rx.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: " ")
+                }
+            }
+
+            return s
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—|•:")))
+        }
+
+        let cleanedArtistBase = cleanPart(rawArtist)
+        var cleanedTitleBase = cleanPart(rawTitle)
+
+        // Если в названии есть разделитель "Artist - Title" или "Title - Artist"
+        let separators = [" - ", " — ", " – ", " | "]
+        for sep in separators {
+            if let range = cleanedTitleBase.range(of: sep) {
+                let left = cleanPart(String(cleanedTitleBase[..<range.lowerBound]))
+                let right = cleanPart(String(cleanedTitleBase[range.upperBound...]))
+                if !left.isEmpty && !right.isEmpty {
+                    if artistsRoughlyMatch(left, cleanedArtistBase) {
+                        return (cleanedArtistBase.isEmpty ? left : cleanedArtistBase, right)
+                    } else if artistsRoughlyMatch(right, cleanedArtistBase) {
+                        return (cleanedArtistBase.isEmpty ? right : cleanedArtistBase, left)
+                    } else {
+                        return (left, right)
+                    }
+                }
+            }
+        }
+
+        // Убираем дублирование имени артиста в начале названия (например "Homixide Gvng DeathLOK")
+        if !cleanedArtistBase.isEmpty {
+            let escapedArtist = NSRegularExpression.escapedPattern(for: cleanedArtistBase)
+            if let rx = try? NSRegularExpression(pattern: "^(?i)\(escapedArtist)\\s*[-–—:]?\\s+") {
+                let stripped = rx.stringByReplacingMatches(
+                    in: cleanedTitleBase,
+                    range: NSRange(cleanedTitleBase.startIndex..<cleanedTitleBase.endIndex, in: cleanedTitleBase),
+                    withTemplate: ""
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !stripped.isEmpty {
+                    cleanedTitleBase = stripped
+                }
+            }
+        }
+
+        return (cleanedArtistBase, cleanedTitleBase.isEmpty ? rawTitle : cleanedTitleBase)
+    }
+
+    private nonisolated static func artistsRoughlyMatch(_ a: String, _ b: String) -> Bool {
+        let al = a.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let bl = b.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !al.isEmpty, !bl.isEmpty else { return false }
+        if al == bl || al.contains(bl) || bl.contains(al) { return true }
+        let aTokens = Set(al.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count >= 3 })
+        let bTokens = Set(bl.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count >= 3 })
+        return !aTokens.isDisjoint(with: bTokens)
+    }
+
+    nonisolated static func containsWord(_ word: String, in textLower: String) -> Bool {
+        let escaped = NSRegularExpression.escapedPattern(for: word.lowercased())
+        let pattern = "(?:^|[^\\p{L}\\p{N}])\(escaped)(?:$|[^\\p{L}\\p{N}])"
+        guard let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return textLower.contains(word.lowercased())
+        }
+        let range = NSRange(textLower.startIndex..<textLower.endIndex, in: textLower)
+        return rx.firstMatch(in: textLower, range: range) != nil
+    }
+
+    /// Проверяет стоп-слова: если слова НЕТ в исходном названии на SC, но оно есть в названии видео или имени канала — отбрасываем
+    nonisolated static func containsUnexpectedStopWord(
+        candidateTitle: String,
+        candidateChannel: String,
+        originalSCTitleLower: String
+    ) -> Bool {
+        let titleLower = candidateTitle.lowercased()
+        let channelLower = candidateChannel.lowercased()
+        for kw in stopWords {
+            if !containsWord(kw, in: originalSCTitleLower) {
+                if containsWord(kw, in: titleLower) || containsWord(kw, in: channelLower) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // MARK: - 2. Каскадный поиск оригинальных релизов на YouTube (без ремиксов и тайп-битов)
+
+    func searchRankedAudioOptions(for rawTrack: SCTrack, forceRefresh: Bool = false) async -> [AudioSourceOption] {
+        if !forceRefresh, let cached = optionsCache[rawTrack.id], !cached.isEmpty {
             return cached
         }
 
-        let cleaned = LyricsService.cleanTrackQuery(rawTitle: track.displayTitle, rawArtist: track.artistName)
-        let baseTitle = cleaned.title.isEmpty ? track.displayTitle : cleaned.title
-        let baseArtist = cleaned.artist.isEmpty ? track.artistName : cleaned.artist
-        let rawTargetDuration = track.realTrackDurationSeconds
-        let targetDuration = (rawTargetDuration > 45.0 && (!track.isPreviewOnly || (track.fullDuration ?? 0) > 45_000)) ? rawTargetDuration : 0
+        // Гарантируем реальную длительность full_duration даже для 30-сек SNIP треков
+        let track = await SoundCloudAPI.shared.fetchHydratedTrackIfNeeded(rawTrack)
+        let normalized = Self.normalizeTrackMetadata(rawTitle: track.displayTitle, rawArtist: track.artistName)
+        let cleanTitle = normalized.title.isEmpty ? track.displayTitle : normalized.title
+        let cleanArtist = normalized.artist.isEmpty ? track.artistName : normalized.artist
+        let originalSCTitleLower = track.displayTitle.lowercased()
 
-        let queries = [
-            "\(baseArtist) - \(baseTitle) Topic",
-            "\(baseArtist) - \(baseTitle) Official Audio",
-            "\(baseArtist) \(baseTitle)"
+        let rawTargetDuration = track.realTrackDurationSeconds
+        let targetDuration = rawTargetDuration > 35.0 ? rawTargetDuration : 0
+
+        // Каскад из 3 запросов по спецификации
+        let cascadeQueries = [
+            "\(cleanArtist) - \(cleanTitle) Topic",
+            "\(cleanArtist) - \(cleanTitle) Official Audio",
+            "\(cleanArtist) \(cleanTitle)"
         ]
 
-        var collected: [String] = []
-        var seen = Set<String>()
+        var byVideoID: [String: AudioSourceOption] = [:]
 
-        for (index, q) in queries.enumerated() {
-            // Третий широкий запрос используем только если Topic и Official Audio ничего не нашли
-            if index == 2 && !collected.isEmpty { break }
+        for (stepIndex, query) in cascadeQueries.enumerated() {
+            // Если после Topic + Official Audio уже есть >= 3 надёжных студийных совпадения, 3-й широкий запрос делаем только для добора топ-5
+            if stepIndex == 2 && byVideoID.values.filter({ $0.score >= 95 }).count >= 4 {
+                break
+            }
             let found = await performPublicYouTubeSearch(
-                query: q,
-                artist: baseArtist,
-                title: baseTitle,
+                query: query,
+                cleanArtist: cleanArtist,
+                cleanTitle: cleanTitle,
+                originalSCTitleLower: originalSCTitleLower,
                 targetDuration: targetDuration
             )
-            for id in found where seen.insert(id).inserted {
-                collected.append(id)
+            for item in found {
+                if let existing = byVideoID[item.id] {
+                    if item.score > existing.score {
+                        byVideoID[item.id] = item
+                    }
+                } else {
+                    byVideoID[item.id] = item
+                }
             }
-            if collected.count >= 4 { break }
         }
 
-        if !collected.isEmpty {
-            videoIDCache[track.id] = collected
+        let ranked = byVideoID.values
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                if targetDuration > 35 {
+                    return abs(lhs.durationSeconds - targetDuration) < abs(rhs.durationSeconds - targetDuration)
+                }
+                return false
+            }
+
+        let topList = Array(ranked.prefix(6))
+        if !topList.isEmpty {
+            optionsCache[rawTrack.id] = topList
         }
-        return collected
+        return topList
     }
 
-    private struct YTSearchCandidate {
-        let videoId: String
-        let title: String
-        let channel: String
-        let durationSeconds: TimeInterval
-        let score: Int
+    func searchOfficialAudioVideoIDs(for track: SCTrack) async -> [String] {
+        let options = await searchRankedAudioOptions(for: track)
+        return options.compactMap { opt in
+            if case .youTube(let vid) = opt.kind { return vid }
+            return nil
+        }
     }
 
     private func performPublicYouTubeSearch(
         query: String,
-        artist: String,
-        title: String,
+        cleanArtist: String,
+        cleanTitle: String,
+        originalSCTitleLower: String,
         targetDuration: TimeInterval
-    ) async -> [String] {
+    ) async -> [AudioSourceOption] {
         var comps = URLComponents(string: "https://www.youtube.com/results")
         comps?.queryItems = [
             URLQueryItem(name: "search_query", value: query),
@@ -132,8 +298,10 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
             forHTTPHeaderField: "User-Agent"
         )
         req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
-        // Обходим EU-заглушку consent.youtube.com на европейских прокси
-        req.setValue("SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODI5LjA3X3AxGgJlbiACGgYIgJnPpwY; CONSENT=YES+cb", forHTTPHeaderField: "Cookie")
+        req.setValue(
+            "SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODI5LjA3X3AxGgJlbiACGgYIgJnPpwY; CONSENT=YES+cb",
+            forHTTPHeaderField: "Cookie"
+        )
 
         let session = ProxyURLSessionManager.shared.session
         guard let (data, resp) = try? await session.data(for: req),
@@ -142,24 +310,24 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         }
 
         let html = String(decoding: data, as: UTF8.self)
-        let parsed: [String] = await Task.detached(priority: .userInitiated) {
-            Self.extractRankedVideoIDs(
+        return await Task.detached(priority: .userInitiated) {
+            Self.extractScoredCandidates(
                 fromHTML: html,
-                artist: artist,
-                title: title,
+                cleanArtist: cleanArtist,
+                cleanTitle: cleanTitle,
+                originalSCTitleLower: originalSCTitleLower,
                 targetDuration: targetDuration
             )
         }.value
-
-        return parsed
     }
 
-    private nonisolated static func extractRankedVideoIDs(
+    private nonisolated static func extractScoredCandidates(
         fromHTML html: String,
-        artist: String,
-        title: String,
+        cleanArtist: String,
+        cleanTitle: String,
+        originalSCTitleLower: String,
         targetDuration: TimeInterval
-    ) -> [String] {
+    ) -> [AudioSourceOption] {
         guard let jsonString = sliceYTInitialDataJSON(from: html),
               let jsonData = jsonString.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: jsonData) else {
@@ -170,21 +338,15 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         collectVideoRenderers(in: root, into: &renderers)
         guard !renderers.isEmpty else { return [] }
 
-        let artistLower = artist.lowercased()
-        let titleLower = title.lowercased()
-        let excludedKeywords = [
-            "live", "concert", "festival", "karaoke", "reaction",
-            "tutorial", "1 hour", "10 hours", "shorts", "#shorts"
-        ]
-        let clipKeywords = ["official video", "official music video", "music video"]
+        let artistLower = cleanArtist.lowercased()
+        let titleLower = cleanTitle.lowercased()
+        let clipMarkers = ["official video", "official music video", "music video", "клип"]
 
-        var strictCandidates: [YTSearchCandidate] = []
-        var relaxedCandidates: [YTSearchCandidate] = []
+        var results: [AudioSourceOption] = []
 
-        for vr in renderers.prefix(25) {
+        for vr in renderers.prefix(28) {
             guard let videoId = vr["videoId"] as? String, videoId.count == 11 else { continue }
 
-            // Извлекаем длительность из lengthText или thumbnailOverlays
             let lengthStr = extractText(from: vr["lengthText"]) ?? extractOverlayDurationText(from: vr)
             guard let lengthStr,
                   let dur = parseDurationText(lengthStr),
@@ -193,69 +355,113 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
                 continue
             }
 
-            let durationDiff = targetDuration > 45 ? abs(dur - targetDuration) : 0
-            if targetDuration > 45 && durationDiff > 16.0 {
+            // Строгая проверка длительности: приоритет <= 2.5 сек, максимальный допуск <= 4.5 сек (всё остальное отсеивается!)
+            let durationDiff = targetDuration > 35 ? abs(dur - targetDuration) : 0
+            if targetDuration > 35 && durationDiff > 4.5 {
                 continue
             }
 
             let videoTitle = extractText(from: vr["title"]) ?? ""
             let channelName = extractText(from: vr["ownerText"])
                 ?? extractText(from: vr["longBylineText"])
-                ?? ""
+                ?? "YouTube"
+
+            // Жёсткий фильтр по стоп-листу (remix, rmx, flip, edit, slowed, reverb, type beat, beat, cover, live, snippet и т.д.)
+            if containsUnexpectedStopWord(
+                candidateTitle: videoTitle,
+                candidateChannel: channelName,
+                originalSCTitleLower: originalSCTitleLower
+            ) {
+                continue
+            }
 
             let vTitleLower = videoTitle.lowercased()
             let chanLower = channelName.lowercased()
 
-            // Отсекаем лайвы, ремиксы-часовики и шортсы (если этих слов не было в оригинальном названии)
-            var hasExcluded = false
-            for kw in excludedKeywords where !titleLower.contains(kw) {
-                if vTitleLower.contains(kw) {
-                    hasExcluded = true
+            var score = 50
+
+            // +50 баллов за канал "- Topic" или официальный канал артиста
+            let isTopicChannel = chanLower.contains("- topic") || chanLower.hasSuffix("topic")
+            let isOfficialArtist = isOfficialArtistChannel(channelLower: chanLower, artistLower: artistLower, vr: vr)
+            if isTopicChannel || isOfficialArtist {
+                score += 50
+            }
+
+            // +30 баллов за "Official Audio"
+            if vTitleLower.contains("official audio") || vTitleLower.contains("(audio)") || vTitleLower.contains("[audio]") {
+                score += 30
+            }
+
+            // -40 баллов за клипы ("Official Video" / "Клип")
+            if !originalSCTitleLower.contains("video") && !originalSCTitleLower.contains("клип") {
+                for clipKw in clipMarkers where vTitleLower.contains(clipKw) {
+                    score -= 40
                     break
                 }
             }
-            if hasExcluded { continue }
 
-            var score = 50
-            if chanLower.contains("- topic") || chanLower.hasSuffix("topic") {
-                score += 45
-            }
-            if !artistLower.isEmpty && (chanLower.contains(artistLower) || vTitleLower.contains(artistLower)) {
-                score += 25
-            }
+            // Бонус за совпадение названия и артиста
             if !titleLower.isEmpty && vTitleLower.contains(titleLower) {
-                score += 25
+                score += 22
             }
-            if vTitleLower.contains("official audio") || vTitleLower.contains("(audio)") || vTitleLower.contains("[audio]") {
-                score += 20
+            if !artistLower.isEmpty && (artistsRoughlyMatch(chanLower, artistLower) || vTitleLower.contains(artistLower)) {
+                score += 18
             }
-            for clipKw in clipKeywords where !titleLower.contains("video") {
-                if vTitleLower.contains(clipKw) {
-                    score -= 35
+
+            // Приоритет точности длительности <= 2.5 сек
+            if targetDuration > 35 {
+                if durationDiff <= 1.0 {
+                    score += 28
+                } else if durationDiff <= 2.5 {
+                    score += 22
+                } else {
+                    score += 8
                 }
             }
-            if targetDuration > 45 {
-                score += max(0, 16 - Int(durationDiff * 2))
-            }
 
-            let candidate = YTSearchCandidate(
-                videoId: videoId,
-                title: videoTitle,
-                channel: channelName,
-                durationSeconds: dur,
-                score: score
+            results.append(
+                AudioSourceOption(
+                    id: "yt_\(videoId)",
+                    title: videoTitle,
+                    channelName: channelName,
+                    sourceLabel: isTopicChannel ? "YouTube Topic" : "YouTube",
+                    durationSeconds: dur,
+                    score: score,
+                    kind: .youTube(videoID: videoId)
+                )
             )
-            if targetDuration <= 45 || durationDiff <= 8.0 {
-                strictCandidates.append(candidate)
-            } else {
-                relaxedCandidates.append(candidate)
+        }
+
+        return results.sorted { $0.score > $1.score }
+    }
+
+    private nonisolated static func isOfficialArtistChannel(
+        channelLower: String,
+        artistLower: String,
+        vr: [String: Any]
+    ) -> Bool {
+        guard !artistLower.isEmpty else { return false }
+        let strippedChannel = channelLower
+            .replacingOccurrences(of: "official", with: "")
+            .replacingOccurrences(of: "vevo", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Проверяем бейдж нотки / верификации YouTube Official Artist Channel в ownerBadges
+        var hasArtistBadge = false
+        if let badges = vr["ownerBadges"] as? [[String: Any]] {
+            let rawBadges = String(describing: badges).lowercased()
+            if rawBadges.contains("official_artist") || rawBadges.contains("music_note") || rawBadges.contains("verified") {
+                hasArtistBadge = true
             }
         }
 
-        let pool = strictCandidates.isEmpty ? relaxedCandidates : strictCandidates
-        return pool
-            .sorted { $0.score > $1.score }
-            .map(\.videoId)
+        if strippedChannel == artistLower {
+            return true
+        }
+        if hasArtistBadge && artistsRoughlyMatch(strippedChannel, artistLower) {
+            return true
+        }
+        return false
     }
 
     private nonisolated static func extractOverlayDurationText(from vr: [String: Any]) -> String? {
@@ -316,7 +522,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
     }
 
     private nonisolated static func collectVideoRenderers(in node: Any, into output: inout [[String: Any]]) {
-        if output.count >= 30 { return }
+        if output.count >= 32 { return }
         if let dict = node as? [String: Any] {
             if let vr = dict["videoRenderer"] as? [String: Any] {
                 output.append(vr)
@@ -324,12 +530,12 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
             }
             for (_, val) in dict {
                 collectVideoRenderers(in: val, into: &output)
-                if output.count >= 30 { return }
+                if output.count >= 32 { return }
             }
         } else if let arr = node as? [Any] {
             for item in arr {
                 collectVideoRenderers(in: item, into: &output)
-                if output.count >= 30 { return }
+                if output.count >= 32 { return }
             }
         }
     }
@@ -375,6 +581,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         isActiveSession = true
         candidateVideoIDs = videoIDs
         currentCandidateIndex = 0
+        activeVideoID = videoIDs[0]
         pendingStartSeconds = max(0, startSeconds)
         desiredPlaybackRate = playbackRate
         desiredVolumePercent = 100
@@ -421,6 +628,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
     func stop() {
         guard isActiveSession || isBootstrapLoaded else { return }
         isActiveSession = false
+        activeVideoID = nil
         candidateVideoIDs = []
         currentCandidateIndex = 0
         if isIFrameAPIReady {
@@ -429,6 +637,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
     }
 
     private func loadVideoViaJS(videoID: String, startSeconds: TimeInterval) {
+        activeVideoID = videoID
         let escaped = videoID.replacingOccurrences(of: "'", with: "")
         let js = """
         if (window.ytPlayer && window.ytPlayer.loadVideoById) {
@@ -577,13 +786,13 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
 
         case "error":
             guard isActiveSession else { return }
-            // Если первый ролик запретил встраивание (101/150) или недоступен (100), пробуем следующего кандидата из поиска
             if currentCandidateIndex + 1 < candidateVideoIDs.count {
                 currentCandidateIndex += 1
                 let nextID = candidateVideoIDs[currentCandidateIndex]
                 loadVideoViaJS(videoID: nextID, startSeconds: pendingStartSeconds)
             } else {
                 isActiveSession = false
+                activeVideoID = nil
                 onUnplayableError?()
             }
 
@@ -593,7 +802,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
     }
 }
 
-// MARK: - Невидимый хост WKWebView в иерархии окна (чтобы iOS не замораживал таймеры и аудиопоток WKWebView)
+// MARK: - Невидимый хост WKWebView (>= 220x220 для соответствия YouTube IFrame API)
 
 struct YouTubeEmbedHostView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
@@ -609,4 +818,141 @@ struct YouTubeEmbedHostView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+// MARK: - Шторка ручного выбора источника звука («Выбрать источник звука» — Топ-5 вариантов)
+
+struct AudioSourcePickerSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var systemScheme
+    @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var theme = ThemeManager.shared
+
+    let track: SCTrack
+
+    @State private var options: [AudioSourceOption] = []
+    @State private var isLoading: Bool = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        ArtworkImageView(
+                            url: track.highResArtworkURL,
+                            trackId: track.id,
+                            cornerRadius: 7
+                        )
+                        .frame(width: 46, height: 46)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.displayTitle)
+                                .font(.system(size: 16, weight: .semibold))
+                                .lineLimit(1)
+                            Text("\(track.artistName) • \(track.formattedDuration)")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Section {
+                    if isLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Ищем оригинальные релизы без ремиксов…")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 12)
+                    } else if options.isEmpty {
+                        Text("Альтернативные совместимые источники с совпадающей длительностью не найдены.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 8)
+                    } else {
+                        ForEach(options) { option in
+                            let isSelected = player.isAudioSourceActive(option, for: track)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                player.selectManualAudioSource(option, for: track)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: option.sourceLabel.contains("SoundCloud") ? "cloud.fill" : "play.rectangle.fill")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(option.isTopicOrOfficial ? theme.accentColor : .secondary)
+                                        .frame(width: 26)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(option.title)
+                                            .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+
+                                        HStack(spacing: 6) {
+                                            Text(option.sourceLabel)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(option.isTopicOrOfficial ? theme.accentColor : .secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1.5)
+                                                .background(
+                                                    Capsule().fill(
+                                                        option.isTopicOrOfficial
+                                                            ? theme.accentColor.opacity(0.14)
+                                                            : Color.secondary.opacity(0.12)
+                                                    )
+                                                )
+
+                                            Text(option.channelName)
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+
+                                    Spacer(minLength: 6)
+
+                                    Text(option.formattedDuration)
+                                        .font(.system(size: 13, weight: .regular))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 17))
+                                            .foregroundStyle(theme.accentColor)
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } header: {
+                    Text("Топ-5 совместимых источников")
+                } footer: {
+                    Text("Отфильтрованы ремиксы, slowed/sped up, тайп-биты и лайвы. Допуск длительности — до 4.5 сек от оригинала.")
+                }
+            }
+            .navigationTitle("Источник звука")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Готово") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .task {
+                options = await player.fetchTopAudioSources(for: track)
+                isLoading = false
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(theme.themeMode.preferredColorScheme)
+        .tint(theme.accentColor)
+    }
 }

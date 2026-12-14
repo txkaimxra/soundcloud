@@ -15,12 +15,12 @@ struct LibraryView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // Шапка «Медиатека» 1-в-1 Apple Music iOS 26: заголовок 34pt .bold и стеклянная капсула 36pt на одной оси
+            VStack(alignment: .leading, spacing: 18) {
+                // Шапка «Медиатека» 1-в-1 Apple Music iOS 26: заголовок 32pt .bold и стеклянная капсула 36pt на одной оси
                 HStack(alignment: .center, spacing: 12) {
                     Text("Медиатека")
-                        .font(.system(size: 34, weight: .bold, design: .default))
-                        .tracking(-0.4)
+                        .font(.system(size: 32, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(.primary)
 
                     Spacer()
@@ -30,7 +30,7 @@ struct LibraryView: View {
                             Task { try? await api.bootstrapAllData() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .frame(width: 38, height: 36)
                                 .contentShape(Rectangle())
@@ -40,7 +40,7 @@ struct LibraryView: View {
 
                         Button(action: onOpenSettings) {
                             Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .frame(width: 38, height: 36)
                                 .contentShape(Rectangle())
@@ -55,7 +55,7 @@ struct LibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
 
-                // Чистый список категорий 1-в-1 Apple Music iOS 26 (без счётчиков, Divider по левому краю текста 64pt)
+                // Строки категорий 1-в-1 Apple Music iOS 26 (17pt .regular, высота 46pt, монохромные иконки 20pt в колонке 28pt, Divider 52pt)
                 VStack(spacing: 0) {
                     NavigationLink {
                         AllPlaylistsListView()
@@ -67,7 +67,7 @@ struct LibraryView: View {
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 64)
+                    Divider().padding(.leading, 52)
 
                     NavigationLink {
                         FollowedArtistsListView()
@@ -79,40 +79,40 @@ struct LibraryView: View {
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 64)
+                    Divider().padding(.leading, 52)
 
                     NavigationLink {
                         PlaylistDetailView(mode: .liked)
                     } label: {
                         libraryCategoryRow(
-                            icon: "heart.fill",
+                            icon: "heart",
                             title: "Любимые треки"
                         )
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 64)
+                    Divider().padding(.leading, 52)
 
                     NavigationLink {
                         PlaylistDetailView(mode: .offline)
                     } label: {
                         libraryCategoryRow(
-                            icon: "arrow.down.circle.fill",
+                            icon: "arrow.down.circle",
                             title: "Скачанное"
                         )
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 64)
+                    Divider().padding(.leading, 52)
                 }
 
-                // Секция «Недавно добавленное» — сетка 2 колонки с непрерывными скруглениями 14pt
+                // Секция «Недавно добавленное» — сетка 2 колонки
                 recentlyAddedGridSection
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
             }
         }
-        .contentMargins(.bottom, 130, for: .scrollContent)
+        .contentMargins(.bottom, 145, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {
@@ -121,24 +121,24 @@ struct LibraryView: View {
     }
 
     private func libraryCategoryRow(icon: String, title: String) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 23, weight: .regular))
-                .foregroundStyle(theme.accentColor)
-                .frame(width: 34, height: 34, alignment: .center)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(Color.primary)
+                .frame(width: 28, alignment: .center)
 
             Text(title)
-                .font(.system(size: 22, weight: .regular))
+                .font(.system(size: 17, weight: .regular))
                 .foregroundStyle(.primary)
 
             Spacer()
 
             Image(systemName: "chevron.right")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 16)
-        .frame(height: 54)
+        .frame(height: 46)
         .contentShape(Rectangle())
     }
 
@@ -146,7 +146,7 @@ struct LibraryView: View {
     private var recentlyAddedGridSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Недавно добавленное")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
                 .tracking(-0.2)
 
             if api.playlists.isEmpty && !api.isAuthenticated {
@@ -195,14 +195,14 @@ struct LibraryView: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Любимые треки")
-                                    .font(.system(size: 15, weight: .regular))
+                                    .font(.system(size: 14, weight: .regular))
                                     .lineSpacing(1)
                                     .foregroundStyle(.primary)
                                     .multilineTextAlignment(.leading)
                                     .lineLimit(2)
 
                                 Text(TimeFormatter.russianTrackCount(api.likedTracks.count))
-                                    .font(.system(size: 15, weight: .regular))
+                                    .font(.system(size: 13, weight: .regular))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -218,7 +218,7 @@ struct LibraryView: View {
                                 GeometryReader { geo in
                                     ArtworkImageView(
                                         url: playlist.highResArtworkURL,
-                                        cornerRadius: 14,
+                                        cornerRadius: 12,
                                         placeholderIcon: "music.note.list"
                                     )
                                     .frame(width: geo.size.width, height: geo.size.width)
@@ -227,14 +227,14 @@ struct LibraryView: View {
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.displayTitle)
-                                        .font(.system(size: 15, weight: .regular))
+                                        .font(.system(size: 14, weight: .regular))
                                         .lineSpacing(1)
                                         .foregroundStyle(.primary)
                                         .multilineTextAlignment(.leading)
                                         .lineLimit(2)
 
                                     Text(playlist.authorName)
-                                        .font(.system(size: 15, weight: .regular))
+                                        .font(.system(size: 13, weight: .regular))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
@@ -295,7 +295,7 @@ struct AllPlaylistsListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 130, for: .scrollContent)
+        .contentMargins(.bottom, 145, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.visible, for: .navigationBar)
         .navigationTitle("Плейлисты")
@@ -348,7 +348,7 @@ struct FollowedArtistsListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 130, for: .scrollContent)
+        .contentMargins(.bottom, 145, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.visible, for: .navigationBar)
         .navigationTitle("Артисты")

@@ -35,11 +35,11 @@ struct StreamView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                // Шапка «Поток» 34pt .bold на одной оси со стеклянной капсулой кнопок (36pt)
+                // Шапка «Поток» 32pt .bold на одной оси со стеклянной капсулой кнопок (36pt)
                 HStack(alignment: .center, spacing: 12) {
                     Text("Поток")
-                        .font(.system(size: 34, weight: .bold, design: .default))
-                        .tracking(-0.4)
+                        .font(.system(size: 32, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(.primary)
 
                     Spacer()
@@ -144,7 +144,7 @@ struct StreamView: View {
 
                                 if index < filteredItems.count - 1 {
                                     Divider()
-                                        .padding(.leading, 76)
+                                        .padding(.leading, 74)
                                 }
                             }
                         }
@@ -152,7 +152,7 @@ struct StreamView: View {
                 }
             }
         }
-        .contentMargins(.bottom, 130, for: .scrollContent)
+        .contentMargins(.bottom, 145, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {

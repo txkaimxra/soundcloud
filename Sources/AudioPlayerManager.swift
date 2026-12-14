@@ -466,6 +466,7 @@ final class AudioPlayerManager: ObservableObject {
     private var scheduleGeneration: Int = 0
     private var isUsingDSPEngine: Bool = false
     private var isUsingYouTubeEmbed: Bool = false
+    private var activeSourceSelectionID: String? = nil
     private var isEngineConfigured: Bool = false
 
     private let avPlayer = AVPlayer()
@@ -1256,6 +1257,7 @@ final class AudioPlayerManager: ObservableObject {
 
         currentTrack = track
         currentLocalAudioURL = nil
+        activeSourceSelectionID = nil
         playbackError = nil
         hasLoadedCurrentTrackStream = true
         restoredSeekOffset = nil
@@ -1390,6 +1392,7 @@ final class AudioPlayerManager: ObservableObject {
 
         isUsingYouTubeEmbed = true
         isUsingDSPEngine = false
+        activeSourceSelectionID = "yt_\(ytVideoIDs[0])"
         activeStreamBadge = "YT Official"
         playbackError = nil
         isBuffering = true
@@ -1403,6 +1406,145 @@ final class AudioPlayerManager: ObservableObject {
         )
         updateNowPlayingInfo()
         return true
+    }
+
+    // MARK: - Поиск Топ-5 источников звука и ручное переключение («Выбрать источник звука»)
+
+    func fetchTopAudioSources(for track: SCTrack) async -> [AudioSourceOption] {
+        async let scTracksTask = SoundCloudAPI.shared.findCompatibleSoundCloudCandidates(for: track)
+        async let ytOptionsTask = YouTubeEmbedPlayer.shared.searchRankedAudioOptions(for: track)
+
+        let scTracks = await scTracksTask
+        let ytOptions = await ytOptionsTask
+
+        var combined: [AudioSourceOption] = []
+        for sc in scTracks {
+            combined.append(
+                AudioSourceOption(
+                    id: "sc_\(sc.id)",
+                    title: sc.displayTitle,
+                    channelName: sc.artistName,
+                    sourceLabel: "SoundCloud",
+                    durationSeconds: sc.realTrackDurationSeconds > 0 ? sc.realTrackDurationSeconds : sc.durationSeconds,
+                    score: sc.id == track.id ? 140 : 110,
+                    kind: .soundCloud(sc)
+                )
+            )
+        }
+        combined.append(contentsOf: ytOptions)
+
+        return Array(
+            combined
+                .sorted { $0.score > $1.score }
+                .prefix(5)
+        )
+    }
+
+    func isAudioSourceActive(_ option: AudioSourceOption, for track: SCTrack) -> Bool {
+        guard currentTrack?.id == track.id else { return false }
+        if let activeID = activeSourceSelectionID {
+            return activeID == option.id
+        }
+        switch option.kind {
+        case .youTube(let vid):
+            return isUsingYouTubeEmbed && YouTubeEmbedPlayer.shared.activeVideoID == vid
+        case .soundCloud(let sc):
+            return !isUsingYouTubeEmbed && sc.id == track.id
+        }
+    }
+
+    func selectManualAudioSource(_ option: AudioSourceOption, for track: SCTrack) {
+        if currentTrack?.id != track.id {
+            if let idx = queue.firstIndex(where: { $0.id == track.id }) {
+                currentIndex = idx
+            } else {
+                queue = [track]
+                originalUnshuffledQueue = [track]
+                currentIndex = 0
+            }
+            currentTrack = track
+            loadArtworkAndPalette(for: track)
+        }
+
+        loadTrackTask?.cancel()
+        backgroundCacheTask?.cancel()
+        cancelCrossfade()
+        resourceLoaderDelegate.cancelAll()
+        stopAllPlaybackEngines()
+
+        activeSourceSelectionID = option.id
+        playbackError = nil
+        hasLoadedCurrentTrackStream = true
+        currentTime = 0
+        pendingSeekTime = nil
+        seekLockUntil = .distantPast
+        if option.durationSeconds > 1 {
+            duration = option.durationSeconds
+        }
+
+        switch option.kind {
+        case .youTube(let videoID):
+            isUsingYouTubeEmbed = true
+            isUsingDSPEngine = false
+            activeStreamBadge = "YT Official"
+            isBuffering = true
+            isPlaying = true
+            showToast("Источник: \(option.channelName)", icon: "play.rectangle.fill")
+            YouTubeEmbedPlayer.shared.playCandidates([videoID], startSeconds: 0, playbackRate: speedPreset.rawValue)
+            updateNowPlayingInfo()
+
+        case .soundCloud(let scCandidate):
+            isUsingYouTubeEmbed = false
+            isBuffering = true
+            let expectedTrackID = track.id
+            let fallbackDur = duration
+            loadTrackTask = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let resolved = try await SoundCloudAPI.shared.resolveBestStream(
+                        for: scCandidate,
+                        quality: ThemeManager.shared.qualityPreference,
+                        allowAlternateSearch: false
+                    )
+                    guard !Task.isCancelled, self.currentTrack?.id == expectedTrackID else { return }
+                    self.activeStreamBadge = scCandidate.id == track.id ? resolved.qualityBadge : "SC HLS"
+                    self.showToast("Источник: SoundCloud (\(scCandidate.artistName))", icon: "cloud.fill")
+                    if self.needsDSPEngineImmediately,
+                       let localURL = try? await OfflineCacheManager.shared.prepareLocalFileForPlayback(track: scCandidate, resolved: resolved) {
+                        guard !Task.isCancelled, self.currentTrack?.id == expectedTrackID else { return }
+                        self.currentLocalAudioURL = localURL
+                        self.startLocalFilePlayback(url: localURL, fallbackDuration: fallbackDur, initialSeekSeconds: 0)
+                    } else {
+                        let asset = AVURLAsset(url: resolved.url)
+                        self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: fallbackDur, initialSeekSeconds: 0)
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        self.handleLoadFailure(error: error)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Демо-наполнение состояния для автоматического снятия скриншотов в iOS Simulator
+
+    func applyDemoScreenshotState(tracks: [SCTrack], activeTrack: SCTrack, artwork: UIImage?, palette: ExtractedPalette) {
+        stopAllPlaybackEngines()
+        queue = tracks
+        originalUnshuffledQueue = tracks
+        currentIndex = tracks.firstIndex(where: { $0.id == activeTrack.id }) ?? 0
+        currentTrack = activeTrack
+        currentArtworkImage = artwork
+        currentPalette = palette
+        duration = activeTrack.realTrackDurationSeconds > 0 ? activeTrack.realTrackDurationSeconds : 196
+        currentTime = 52
+        isBuffering = false
+        isPlaying = true
+        activeStreamBadge = "AAC 256 Go+"
+        playbackError = nil
+        hasLoadedCurrentTrackStream = false
+        restoredSeekOffset = 52
     }
 
     private func handleLoadFailure(error: Error) {

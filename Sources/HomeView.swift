@@ -12,11 +12,11 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                // Шапка «Главная» на одной оси с аватаром профиля (36pt), без пустого зазора сверху
+                // Шапка «Главная» (32pt .bold) на одной оси с аватаром профиля (36pt)
                 HStack(alignment: .center, spacing: 12) {
                     Text("Главная")
-                        .font(.system(size: 34, weight: .bold, design: .default))
-                        .tracking(-0.4)
+                        .font(.system(size: 32, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(.primary)
 
                     Spacer()
@@ -60,7 +60,7 @@ struct HomeView: View {
                 recommendationsSection
             }
         }
-        .contentMargins(.bottom, 130, for: .scrollContent)
+        .contentMargins(.bottom, 145, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {
@@ -211,7 +211,7 @@ struct HomeView: View {
     private var recentPlaylistsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Недавние плейлисты")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
                 .tracking(-0.2)
                 .padding(.horizontal, 16)
 
@@ -224,26 +224,26 @@ struct HomeView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ArtworkImageView(
                                     url: playlist.highResArtworkURL,
-                                    cornerRadius: 14,
+                                    cornerRadius: 12,
                                     placeholderIcon: "music.note.list"
                                 )
-                                .frame(width: 156, height: 156)
+                                .frame(width: 152, height: 152)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.displayTitle)
-                                        .font(.system(size: 15, weight: .regular))
+                                        .font(.system(size: 14, weight: .regular))
                                         .lineSpacing(1)
                                         .foregroundStyle(.primary)
                                         .multilineTextAlignment(.leading)
                                         .lineLimit(2)
 
                                     Text(playlist.authorName)
-                                        .font(.system(size: 15, weight: .regular))
+                                        .font(.system(size: 13, weight: .regular))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                             }
-                            .frame(width: 156, alignment: .leading)
+                            .frame(width: 152, alignment: .leading)
                         }
                         .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
                     }
@@ -253,13 +253,13 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Чистый список «Похожие треки» в стиле Apple Music (Divider padding 76pt, без серой рамки)
+    // MARK: - Чистый список «Похожие треки» в стиле Apple Music
 
     private var recommendationsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(api.isAuthenticated ? "Похожие треки" : "Популярное сейчас")
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
                     .tracking(-0.2)
 
                 Spacer()
@@ -305,7 +305,7 @@ struct HomeView: View {
 
                         if index < api.recommendedTracks.count - 1 {
                             Divider()
-                                .padding(.leading, 76) // 16pt отступ + 48pt обложка + 12pt интервал
+                                .padding(.leading, 74) // 16pt отступ + 46pt обложка + 12pt интервал
                         }
                     }
                 }

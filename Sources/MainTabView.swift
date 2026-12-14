@@ -18,7 +18,10 @@ struct MainTabView: View {
 
     @State private var selectedTab: MainTab = .home
     @State private var isFullPlayerPresented: Bool = false
+    @State private var fullPlayerInitialMode: PlayerCenterMode = .artwork
     @State private var isSettingsPresented: Bool = false
+    @State private var isDirectEQPresented: Bool = false
+    @State private var didApplyScreenshotBoot: Bool = false
 
     // Перехват ссылок SoundCloud из буфера обмена
     @State private var pendingClipboardURL: String?
@@ -27,6 +30,13 @@ struct MainTabView: View {
     @State private var resolvedCollectionForSheet: CollectionDetailMode?
 
     @Namespace private var playerNamespace
+    @Namespace private var tabBarNamespace
+
+    private let mainTabs: [(tab: MainTab, title: String, icon: String)] = [
+        (.home, "Главная", "house.fill"),
+        (.stream, "Поток", "dot.radiowaves.left.and.right"),
+        (.library, "Медиатека", "square.stack.fill")
+    ]
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -36,77 +46,61 @@ struct MainTabView: View {
                 .opacity(0.001)
                 .allowsHitTesting(false)
 
-            TabView(selection: $selectedTab) {
-                Tab("Главная", systemImage: "house.fill", value: MainTab.home) {
+            ZStack(alignment: .bottom) {
+                TabView(selection: $selectedTab) {
                     NavigationStack {
                         HomeView(onOpenSettings: { isSettingsPresented = true })
                     }
-                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
-                }
+                    .tag(MainTab.home)
+                    .toolbar(.hidden, for: .tabBar)
 
-                Tab("Поток", systemImage: "waveform", value: MainTab.stream) {
                     NavigationStack {
                         StreamView(onOpenSettings: { isSettingsPresented = true })
                     }
-                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
-                }
+                    .tag(MainTab.stream)
+                    .toolbar(.hidden, for: .tabBar)
 
-                Tab("Медиатека", systemImage: "square.stack.fill", value: MainTab.library) {
                     NavigationStack {
                         LibraryView(onOpenSettings: { isSettingsPresented = true })
                     }
-                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
-                }
+                    .tag(MainTab.library)
+                    .toolbar(.hidden, for: .tabBar)
 
-                Tab(value: MainTab.search, role: .search) {
                     NavigationStack {
                         SearchView()
                     }
-                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
-                } label: {
-                    Label("Поиск", systemImage: "magnifyingglass")
+                    .tag(MainTab.search)
+                    .toolbar(.hidden, for: .tabBar)
                 }
-            }
-            .tabBarMinimizeBehavior(.onScrollDown)
-            .tabViewBottomAccessory {
-                MiniPlayerBar(
-                    onExpand: {
-                        isFullPlayerPresented = true
-                    }
+
+                // Мягкий короткий градиентный фейд у самой нижней кромки экрана (~34pt, не режет обложки)
+                LinearGradient(
+                    colors: [
+                        Color(.systemBackground).opacity(0.0),
+                        Color(.systemBackground).opacity(0.65)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                .padding(.horizontal, 4)
-                .padding(.bottom, 2)
-                .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
-            }
-            .tint(theme.accentColor)
-            .preferredColorScheme(theme.themeMode.preferredColorScheme)
-            .fullScreenCover(isPresented: $isFullPlayerPresented) {
-                FullPlayerView(
-                    onDismiss: {
-                        isFullPlayerPresented = false
-                    }
-                )
-                .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerNamespace))
-            }
-            .sheet(isPresented: $isSettingsPresented) {
-                SettingsSheetView()
-                    .preferredColorScheme(theme.themeMode.preferredColorScheme)
-                    .tint(theme.accentColor)
-            }
-            .sheet(item: $resolvedCollectionForSheet) { mode in
-                NavigationStack {
-                    PlaylistDetailView(mode: mode)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("Готово") {
-                                    resolvedCollectionForSheet = nil
-                                }
-                                .fontWeight(.semibold)
-                            }
+                .frame(height: 34)
+                .frame(maxWidth: .infinity)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+
+                // Плавающий нижний блок Apple Music iOS 26: цельная капсула мини-плеера + разделённый стеклянный таббар
+                VStack(spacing: 8) {
+                    MiniPlayerBar(
+                        onExpand: {
+                            fullPlayerInitialMode = .artwork
+                            isFullPlayerPresented = true
                         }
+                    )
+                    .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
+
+                    floatingLiquidGlassTabBar
                 }
-                .preferredColorScheme(theme.themeMode.preferredColorScheme)
-                .tint(theme.accentColor)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
             }
 
             // Плавающий стеклянный тост «Открыть ссылку SoundCloud» при обнаружении ссылки в буфере обмена
@@ -126,7 +120,47 @@ struct MainTabView: View {
                     .zIndex(95)
             }
         }
+        .tint(theme.accentColor)
+        .preferredColorScheme(theme.themeMode.preferredColorScheme)
+        .fullScreenCover(isPresented: $isFullPlayerPresented) {
+            FullPlayerView(
+                initialCenterMode: fullPlayerInitialMode,
+                onDismiss: {
+                    isFullPlayerPresented = false
+                }
+            )
+            .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerNamespace))
+        }
+        .sheet(isPresented: $isSettingsPresented) {
+            SettingsSheetView()
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
+        .sheet(isPresented: $isDirectEQPresented) {
+            EqualizerSheetView()
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
+        .sheet(item: $resolvedCollectionForSheet) { mode in
+            NavigationStack {
+                PlaylistDetailView(mode: mode)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Готово") {
+                                resolvedCollectionForSheet = nil
+                            }
+                            .fontWeight(.semibold)
+                        }
+                    }
+            }
+            .preferredColorScheme(theme.themeMode.preferredColorScheme)
+            .tint(theme.accentColor)
+        }
+        .onAppear {
+            applyScreenshotSceneIfRequested()
+        }
         .onChange(of: scenePhase) { _, newPhase in
+            guard DemoScreenshotSeeder.activeScene == nil else { return }
             if newPhase == .active {
                 checkClipboardForSoundCloudLink()
             } else if newPhase == .background || newPhase == .inactive {
@@ -134,27 +168,133 @@ struct MainTabView: View {
             }
         }
         .task {
+            guard DemoScreenshotSeeder.activeScene == nil else { return }
             try? await api.bootstrapAllData()
             checkClipboardForSoundCloudLink()
         }
     }
 
-    /// Плотный мягкий градиент у нижнего края экрана за мини-плеером и таббаром,
-    /// чтобы яркие обложки и списки никогда не просвечивали сквозь плавающую панель.
-    private var bottomTabReadabilityScrim: some View {
-        let base = theme.backgroundColor(in: systemScheme)
-        return LinearGradient(
-            stops: [
-                .init(color: base.opacity(0.0), location: 0.0),
-                .init(color: base.opacity(0.72), location: 0.42),
-                .init(color: base.opacity(0.95), location: 1.0)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .frame(height: 118)
-        .ignoresSafeArea(edges: .bottom)
-        .allowsHitTesting(false)
+    // MARK: - Чистый плавающий таббар iOS 26 (один .glassEffect на капсулу вкладок и один на кружок поиска, без радужных бликов)
+
+    private var floatingLiquidGlassTabBar: some View {
+        let isDark = theme.isDark(in: systemScheme)
+        let isSearchSelected = (selectedTab == .search)
+
+        return HStack(spacing: 10) {
+            // Капсула основных вкладок (один чистый .glassEffect без двойного наложения)
+            HStack(spacing: 4) {
+                ForEach(mainTabs, id: \.tab) { item in
+                    let isSelected = (selectedTab == item.tab)
+                    Button {
+                        if selectedTab != item.tab {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                                selectedTab = item.tab
+                            }
+                        }
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 19, weight: .semibold))
+                            Text(item.title)
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? theme.accentColor : Color.primary.opacity(0.76))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(Color.primary.opacity(isDark ? 0.14 : 0.08))
+                                    .matchedGeometryEffect(id: "activeTabHighlight", in: tabBarNamespace)
+                            }
+                        }
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .frame(height: 56)
+            .modifier(SingleTabCapsuleGlassModifier())
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.5)
+            }
+            .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
+
+            // Отдельная круглая стеклянная кнопка «Поиск» справа (как в iOS 26)
+            Button {
+                if selectedTab != .search {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                        selectedTab = .search
+                    }
+                }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(isSearchSelected ? theme.accentColor : Color.primary.opacity(0.82))
+                    .frame(width: 56, height: 56)
+                    .background {
+                        if isSearchSelected {
+                            Circle()
+                                .fill(Color.primary.opacity(isDark ? 0.14 : 0.08))
+                        }
+                    }
+                    .contentShape(Circle())
+            }
+            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
+            .modifier(SingleSearchCircleGlassModifier())
+            .clipShape(Circle())
+            .overlay {
+                Circle()
+                    .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.5)
+            }
+            .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
+            .accessibilityLabel("Поиск")
+        }
+    }
+
+    private func applyScreenshotSceneIfRequested() {
+        guard !didApplyScreenshotBoot, let scene = DemoScreenshotSeeder.activeScene else { return }
+        didApplyScreenshotBoot = true
+        DemoScreenshotSeeder.seedAll()
+
+        switch scene {
+        case .home:
+            selectedTab = .home
+        case .stream:
+            selectedTab = .stream
+        case .library:
+            selectedTab = .library
+        case .search:
+            selectedTab = .search
+        case .player:
+            selectedTab = .home
+            fullPlayerInitialMode = .artwork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                isFullPlayerPresented = true
+            }
+        case .lyrics:
+            selectedTab = .home
+            fullPlayerInitialMode = .lyricsAndComments
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                isFullPlayerPresented = true
+            }
+        case .settings:
+            selectedTab = .library
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                isSettingsPresented = true
+            }
+        case .equalizer:
+            selectedTab = .library
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                isDirectEQPresented = true
+            }
+        }
     }
 
     // MARK: - Перехват ссылок soundcloud.com / on.soundcloud.com из буфера обмена
@@ -247,6 +387,7 @@ struct MainTabView: View {
                 switch entity {
                 case .track(let track):
                     player.playTrack(track, in: [track])
+                    fullPlayerInitialMode = .artwork
                     isFullPlayerPresented = true
                 case .playlist(let playlist):
                     resolvedCollectionForSheet = .playlist(playlist)
@@ -264,7 +405,27 @@ struct MainTabView: View {
     }
 }
 
-// MARK: - Универсальная строка трека в стиле Apple Music со свайп-действиями и контекстным меню
+private struct SingleTabCapsuleGlassModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content.background(.ultraThinMaterial, in: Capsule())
+        }
+    }
+}
+
+private struct SingleSearchCircleGlassModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: Circle())
+        } else {
+            content.background(.ultraThinMaterial, in: Circle())
+        }
+    }
+}
+
+// MARK: - Универсальная строка трека Apple Music (обложка 46×46 cornerRadius 7, название 16pt, артист 13pt, длительность 13pt)
 
 struct TrackRowView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -278,6 +439,7 @@ struct TrackRowView: View {
     var subtitlePrefix: String? = nil
 
     @State private var shareSheetItem: ShareSheetItem?
+    @State private var showAudioSourceSheet: Bool = false
 
     var body: some View {
         let isCurrent = (player.currentTrack?.id == track.id)
@@ -298,16 +460,16 @@ struct TrackRowView: View {
                         ArtworkImageView(
                             url: track.highResArtworkURL,
                             trackId: track.id,
-                            cornerRadius: 8
+                            cornerRadius: 7
                         )
-                        .frame(width: 48, height: 48)
+                        .frame(width: 46, height: 46)
 
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(Color.black.opacity(0.40))
-                                .frame(width: 48, height: 48)
+                                .frame(width: 46, height: 46)
                             Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
-                                .font(.system(size: 16, weight: .bold))
+                                .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.white)
                                 .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
                         }
@@ -317,7 +479,7 @@ struct TrackRowView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(track.displayTitle)
-                            .font(.system(size: 16, weight: isCurrent ? .semibold : .regular))
+                            .font(.system(size: 16, weight: isCurrent ? .medium : .regular))
                             .foregroundStyle(isCurrent ? theme.accentColor : Color.primary)
                             .lineLimit(1)
 
@@ -345,12 +507,12 @@ struct TrackRowView: View {
 
                         if let prefix = subtitlePrefix, !prefix.isEmpty {
                             Text("\(prefix) • \(track.artistName)")
-                                .font(.system(size: 14, weight: .regular))
+                                .font(.system(size: 13, weight: .regular))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         } else {
                             Text(track.artistName)
-                                .font(.system(size: 14, weight: .regular))
+                                .font(.system(size: 13, weight: .regular))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -366,7 +528,7 @@ struct TrackRowView: View {
                 }
 
                 Text(track.formattedDuration)
-                    .font(.system(size: 14, weight: .regular))
+                    .font(.system(size: 13, weight: .regular))
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
 
@@ -430,6 +592,9 @@ struct TrackRowView: View {
             ActivityShareSheet(items: payload.items)
                 .ignoresSafeArea()
         }
+        .sheet(isPresented: $showAudioSourceSheet) {
+            AudioSourcePickerSheetView(track: track)
+        }
     }
 
     @ViewBuilder
@@ -444,6 +609,12 @@ struct TrackRowView: View {
             player.appendToQueue(track)
         } label: {
             Label("Добавить в конец очереди", systemImage: "text.append")
+        }
+
+        Button {
+            showAudioSourceSheet = true
+        } label: {
+            Label("Выбрать источник звука", systemImage: "waveform.badge.magnifyingglass")
         }
 
         Button {

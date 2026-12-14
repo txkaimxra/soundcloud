@@ -36,12 +36,12 @@ struct SearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                // Шапка «Поиск» 34pt .bold без пустого зазора сверху + стеклянная строка-капсула
+                // Шапка «Поиск» 32pt .bold без пустого зазора сверху + стеклянная строка-капсула
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .center, spacing: 12) {
                         Text("Поиск")
-                            .font(.system(size: 34, weight: .bold, design: .default))
-                            .tracking(-0.4)
+                            .font(.system(size: 32, weight: .bold))
+                            .tracking(-0.3)
                             .foregroundStyle(.primary)
 
                         Spacer()
@@ -110,7 +110,7 @@ struct SearchView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .contentMargins(.bottom, 130, for: .scrollContent)
+        .contentMargins(.bottom, 145, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: query) { _, newValue in
@@ -127,7 +127,7 @@ struct SearchView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Недавние запросы")
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
                     .tracking(-0.2)
 
                 Spacer()
@@ -214,7 +214,7 @@ struct SearchView: View {
     private var genresBrowseGrid: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Жанры и теги")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
                 .tracking(-0.2)
 
             LazyVGrid(columns: genreColumns, spacing: 12) {
@@ -308,7 +308,7 @@ struct SearchView: View {
                             TrackRowView(track: track, contextQueue: foundTracks)
                                 .padding(.horizontal, 16)
                             if idx < foundTracks.count - 1 {
-                                Divider().padding(.leading, 76)
+                                Divider().padding(.leading, 74)
                             }
                         }
                     }

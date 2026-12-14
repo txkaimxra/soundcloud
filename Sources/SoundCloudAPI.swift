@@ -137,6 +137,27 @@ final class SoundCloudAPI: ObservableObject {
         lastErrorMessage = nil
     }
 
+    /// Локальное демо-наполнение только при запуске с флагом `--ui-screenshot-scene` в iOS Simulator
+    func applyDemoScreenshotData(
+        user: SCUser,
+        playlists: [SCPlaylist],
+        likedTracks: [SCTrack],
+        followedArtists: [SCUser],
+        streamItems: [SCStreamItem],
+        recommendedTracks: [SCTrack]
+    ) {
+        self.oauthToken = "demo_screenshot_session"
+        self.currentUser = user
+        self.playlists = playlists
+        self.likedTracks = likedTracks
+        self.likedTrackIDs = Set(likedTracks.map(\.id))
+        self.followedArtists = followedArtists
+        self.streamItems = streamItems
+        self.recommendedTracks = recommendedTracks
+        self.isLoadingLibrary = false
+        self.isLoadingStream = false
+    }
+
     // MARK: - Начальная загрузка данных приложения
 
     func bootstrapAllData() async throws {
@@ -889,69 +910,108 @@ final class SoundCloudAPI: ObservableObject {
         throw lastError ?? SoundCloudAPIError.noPlayableStream
     }
 
-    /// Ищет на SoundCloud совместимую версию трека со стандартным открытым `hls` / `progressive` и совпадающей длительностью (±6 сек)
-    private func findCompatibleSoundCloudStream(
-        for track: SCTrack,
-        quality: AudioQualityPreference
-    ) async -> ResolvedAudioStream? {
-        let cleaned = LyricsService.cleanTrackQuery(rawTitle: track.displayTitle, rawArtist: track.artistName)
+    /// Догружает полную карточку трека `/tracks/{id}`, чтобы получить точный `full_duration` для 30-секундных превью (`SNIP`)
+    func fetchHydratedTrackIfNeeded(_ track: SCTrack) async -> SCTrack {
+        if track.realTrackDurationSeconds > 35 && track.media?.transcodings?.isEmpty == false {
+            return track
+        }
+        if let full: SCTrack = try? await requestJSON(
+            path: "/tracks/\(track.id)",
+            requiresAuth: isAuthenticated
+        ) {
+            return full
+        }
+        return track
+    }
+
+    /// Возвращает совместимые версии трека на SoundCloud с открытым `hls`/`progressive` и точной длительностью (±4.5 сек)
+    func findCompatibleSoundCloudCandidates(for rawTrack: SCTrack) async -> [SCTrack] {
+        let track = await fetchHydratedTrackIfNeeded(rawTrack)
+        let cleaned = YouTubeEmbedPlayer.normalizeTrackMetadata(rawTitle: track.displayTitle, rawArtist: track.artistName)
         let searchQuery = [cleaned.artist, cleaned.title]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !searchQuery.isEmpty else { return nil }
+        guard !searchQuery.isEmpty else { return [] }
 
-        guard let candidates = try? await searchTracks(query: searchQuery, limit: 16),
+        var results: [SCTrack] = []
+        // Также проверяем сам исходный трек, если у него уже есть стандартный hls/progressive
+        if !track.isBlockedInRegion,
+           !track.isPreviewOnly,
+           (track.media?.transcodings ?? []).contains(where: { Self.isStandardCompatibleTranscoding($0) && $0.snipped != true }) {
+            results.append(track)
+        }
+
+        guard let candidates = try? await searchTracks(query: searchQuery, limit: 18),
               !candidates.isEmpty else {
-            return nil
+            return results
         }
 
         let targetDuration = track.realTrackDurationSeconds
-        let hasReliableFullDuration = targetDuration > 45.0 && (!track.isPreviewOnly || (track.fullDuration ?? 0) > 45_000)
+        let hasReliableFullDuration = targetDuration > 35.0
         let artistLower = cleaned.artist.lowercased()
         let titleLower = cleaned.title.lowercased()
+        let rawSCTitleLower = track.displayTitle.lowercased()
 
-        let compatibleCandidates = candidates.filter { item in
+        let filtered = candidates.filter { item in
             guard item.id != track.id,
                   !item.isBlockedInRegion,
                   !item.isPreviewOnly else {
                 return false
             }
+            if YouTubeEmbedPlayer.containsUnexpectedStopWord(
+                candidateTitle: item.displayTitle,
+                candidateChannel: item.artistName,
+                originalSCTitleLower: rawSCTitleLower
+            ) {
+                return false
+            }
             if hasReliableFullDuration {
                 let candidateDur = item.realTrackDurationSeconds
-                guard candidateDur > 15, abs(candidateDur - targetDuration) <= 6.0 else {
+                guard candidateDur > 20, abs(candidateDur - targetDuration) <= 4.5 else {
                     return false
                 }
-            } else if item.realTrackDurationSeconds < 45 {
+            } else if item.realTrackDurationSeconds < 35 {
                 return false
             }
             let transcodings = item.media?.transcodings ?? []
             return transcodings.contains { Self.isStandardCompatibleTranscoding($0) && $0.snipped != true }
         }
 
-        guard !compatibleCandidates.isEmpty else { return nil }
-
-        let ranked = compatibleCandidates.sorted { a, b in
+        let ranked = filtered.sorted { a, b in
             func relevance(_ t: SCTrack) -> Int {
                 var pts = 0
                 let u = t.artistName.lowercased()
                 let ttl = t.displayTitle.lowercased()
                 if !artistLower.isEmpty && (u.contains(artistLower) || artistLower.contains(u)) {
-                    pts += 40
+                    pts += 45
                 }
                 if !titleLower.isEmpty && ttl.contains(titleLower) {
-                    pts += 30
+                    pts += 35
                 }
-                if targetDuration > 15 {
+                if hasReliableFullDuration {
                     let diff = abs(t.realTrackDurationSeconds - targetDuration)
-                    pts += max(0, 15 - Int(diff * 2))
+                    pts += diff <= 2.5 ? 25 : 10
                 }
                 return pts
             }
             return relevance(a) > relevance(b)
         }
 
-        for candidate in ranked.prefix(3) {
+        results.append(contentsOf: ranked.prefix(3))
+        return results
+    }
+
+    /// Ищет на SoundCloud совместимую версию трека со стандартным открытым `hls` / `progressive` и совпадающей длительностью (±4.5 сек)
+    private func findCompatibleSoundCloudStream(
+        for track: SCTrack,
+        quality: AudioQualityPreference
+    ) async -> ResolvedAudioStream? {
+        let candidates = await findCompatibleSoundCloudCandidates(for: track)
+            .filter { $0.id != track.id }
+        guard !candidates.isEmpty else { return nil }
+
+        for candidate in candidates.prefix(3) {
             if let stream = try? await resolveBestStream(
                 for: candidate,
                 quality: quality,

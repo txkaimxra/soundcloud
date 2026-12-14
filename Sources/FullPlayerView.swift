@@ -25,17 +25,25 @@ struct FullPlayerView: View {
     @ObservedObject private var theme = ThemeManager.shared
     @StateObject private var volumeController = SystemVolumeController()
 
+    var initialCenterMode: PlayerCenterMode = .artwork
     let onDismiss: () -> Void
 
     @Namespace private var morphNS
 
-    @State private var centerMode: PlayerCenterMode = .artwork
+    @State private var centerMode: PlayerCenterMode
     @State private var lyricsTab: LyricsOrCommentsTab = .lyrics
 
     @State private var showSleepTimerDialog: Bool = false
     @State private var showEqualizerSheet: Bool = false
+    @State private var showAudioSourceSheet: Bool = false
     @State private var selectedArtistForSheet: SCUser?
     @State private var shareSheetItem: ShareSheetItem?
+
+    init(initialCenterMode: PlayerCenterMode = .artwork, onDismiss: @escaping () -> Void) {
+        self.initialCenterMode = initialCenterMode
+        self.onDismiss = onDismiss
+        _centerMode = State(initialValue: initialCenterMode)
+    }
 
     // Интерактивный свайп закрытия плеера с учётом скорости (velocity)
     @State private var dismissDragOffset: CGFloat = 0
@@ -200,6 +208,9 @@ struct FullPlayerView: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             player.refreshOutputRouteName()
+            if centerMode == .lyricsAndComments, let track = player.currentTrack {
+                Task { await ensureLyricsAndCommentsLoaded(for: track) }
+            }
             scheduleDeferredAuxLoads(for: player.currentTrack)
         }
         .onDisappear {
@@ -230,6 +241,11 @@ struct FullPlayerView: View {
             EqualizerSheetView()
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
+        }
+        .sheet(isPresented: $showAudioSourceSheet) {
+            if let track = player.currentTrack {
+                AudioSourcePickerSheetView(track: track)
+            }
         }
         .sheet(item: $selectedArtistForSheet) { artist in
             NavigationStack {
@@ -601,6 +617,14 @@ struct FullPlayerView: View {
             .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.88, hapticStyle: .medium))
 
             Menu {
+                if track != nil {
+                    Button {
+                        showAudioSourceSheet = true
+                    } label: {
+                        Label("Выбрать источник звука", systemImage: "waveform.badge.magnifyingglass")
+                    }
+                }
+
                 Button {
                     showEqualizerSheet = true
                 } label: {

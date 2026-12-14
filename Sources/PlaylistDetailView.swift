@@ -145,7 +145,7 @@ struct PlaylistDetailView: View {
                     ForEach(filteredTracks) { track in
                         TrackRowView(track: track, contextQueue: filteredTracks)
                             .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-                            .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
+                            .alignmentGuide(.listRowSeparatorLeading) { _ in 58 }
                             .listRowBackground(theme.backgroundColor(in: systemScheme))
                     }
                 }
@@ -153,7 +153,7 @@ struct PlaylistDetailView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 130, for: .scrollContent)
+        .contentMargins(.bottom, 145, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)

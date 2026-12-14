@@ -511,4 +511,8 @@ actor LyricsService {
             try? data.write(to: fileURL(for: trackID), options: .atomic)
         }
     }
+
+    func seedDemoLyrics(_ lyrics: CachedLyrics, forTrackID trackID: Int) {
+        memoryCache[trackID] = lyrics
+    }
 }
