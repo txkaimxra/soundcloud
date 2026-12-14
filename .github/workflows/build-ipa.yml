@@ -1,0 +1,64 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Сборка SCMusic.ipa (macOS + XcodeGen)
+    runs-on: macos-latest
+
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Установка XcodeGen
+        run: |
+          if ! command -v xcodegen &> /dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Генерация Xcode-проекта
+        run: xcodegen generate
+
+      - name: Сборка неподписанного Release .app
+        run: |
+          xcodebuild clean build \
+            -project SCMusic.xcodeproj \
+            -scheme SCMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Упаковка Payload/*.app в SCMusic.ipa
+        run: |
+          rm -rf Payload SCMusic.ipa
+          mkdir -p Payload
+          APP_PATH="build/Build/Products/Release-iphoneos/SCMusic.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Ошибка: бандл $APP_PATH не найден"
+            exit 1
+          fi
+          cp -R "$APP_PATH" Payload/
+          zip -qry SCMusic.ipa Payload
+          ls -lh SCMusic.ipa
+
+      - name: Загрузка артефакта SCMusic.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: SCMusic.ipa
+          path: SCMusic.ipa
+          if-no-files-found: error
+          retention-days: 30

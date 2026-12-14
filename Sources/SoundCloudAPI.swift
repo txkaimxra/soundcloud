@@ -1,0 +1,842 @@
+import Foundation
+
+enum SoundCloudAPIError: LocalizedError {
+    case invalidURL
+    case missingToken
+    case unauthorized
+    case notFound(String)
+    case clientIDExtractionFailed
+    case noPlayableStream
+    case streamNotFound404
+    case drmProtectedTrack
+    case trackBlockedInRegion
+    case httpError(Int, String)
+    case networkError(String)
+
+    var isSkippableTrackError: Bool {
+        switch self {
+        case .noPlayableStream, .streamNotFound404, .drmProtectedTrack, .trackBlockedInRegion:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL:
+            return "Некорректный URL запроса к SoundCloud."
+        case .missingToken:
+            return "Для доступа к личной медиатеке укажите OAuth-токен в настройках."
+        case .unauthorized:
+            return "Сессия истекла или указан неверный OAuth-токен. Проверьте токен в настройках."
+        case .notFound(let resource):
+            return "Ресурс не найден на SoundCloud (HTTP 404\(resource.isEmpty ? "" : ": \(resource)"))."
+        case .clientIDExtractionFailed:
+            return "Не удалось автоматически обновить client_id SoundCloud. Проверьте сеть или прокси."
+        case .noPlayableStream:
+            return "Для этого трека нет доступных аудиопотоков."
+        case .streamNotFound404:
+            return "Аудиопоток недоступен (HTTP 404): трек удалён автором или ограничен в регионе."
+        case .drmProtectedTrack:
+            return "Трек защищён DRM правообладателя и не имеет открытого аудиопотока."
+        case .trackBlockedInRegion:
+            return "Этот трек недоступен в текущем регионе. Попробуйте включить прокси другой страны."
+        case .httpError(let code, let details):
+            return "Ошибка сервера SoundCloud (HTTP \(code))\(details.isEmpty ? "" : ": \(details)")."
+        case .networkError(let reason):
+            return "Ошибка сети: \(reason)"
+        }
+    }
+}
+
+struct ResolvedAudioStream {
+    let url: URL
+    let qualityBadge: String
+    let isHLS: Bool
+}
+
+@MainActor
+final class SoundCloudAPI: ObservableObject {
+    static let shared = SoundCloudAPI()
+
+    private let webBaseURL = "https://soundcloud.com"
+    private let apiBaseURL = "https://api-v2.soundcloud.com"
+    private let defaultFallbackClientID = "AIHZZjzO6rIdedSyW65nc3VZfwnq6n8n"
+
+    @Published private(set) var oauthToken: String
+    @Published private(set) var clientID: String
+    @Published private(set) var currentUser: SCUser?
+    @Published private(set) var likedTracks: [SCTrack] = []
+    @Published private(set) var likedTrackIDs: Set<Int> = []
+    @Published private(set) var playlists: [SCPlaylist] = []
+    @Published private(set) var followedArtists: [SCUser] = []
+    @Published private(set) var streamItems: [SCStreamItem] = []
+    @Published private(set) var recommendedTracks: [SCTrack] = []
+
+    @Published var isLoadingLibrary: Bool = false
+    @Published var isLoadingStream: Bool = false
+    @Published var lastErrorMessage: String?
+
+    private enum Keys {
+        static let tokenKeychain = "sc.oauth.token"
+        static let cachedClientID = "sc.cached.client_id"
+    }
+
+    var isAuthenticated: Bool {
+        !oauthToken.isEmpty
+    }
+
+    private init() {
+        let savedToken = KeychainHelper.readString(account: Keys.tokenKeychain) ?? ""
+        self.oauthToken = Self.normalizeToken(savedToken)
+        self.clientID = UserDefaults.standard.string(forKey: Keys.cachedClientID) ?? defaultFallbackClientID
+    }
+
+    static func normalizeToken(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        for prefix in ["OAuth ", "oauth ", "Bearer ", "bearer "] {
+            if cleaned.hasPrefix(prefix) {
+                cleaned = String(cleaned.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return cleaned
+    }
+
+    // MARK: - Управление аккаунтом и токеном
+
+    func updateOAuthToken(_ rawToken: String) async throws {
+        let cleaned = Self.normalizeToken(rawToken)
+        guard !cleaned.isEmpty else {
+            logout()
+            return
+        }
+        self.oauthToken = cleaned
+        KeychainHelper.saveString(cleaned, account: Keys.tokenKeychain)
+        self.lastErrorMessage = nil
+        try await bootstrapAllData()
+    }
+
+    func logout() {
+        oauthToken = ""
+        KeychainHelper.delete(account: Keys.tokenKeychain)
+        currentUser = nil
+        likedTracks = []
+        likedTrackIDs = []
+        playlists = []
+        followedArtists = []
+        streamItems = []
+        lastErrorMessage = nil
+    }
+
+    // MARK: - Начальная загрузка данных приложения
+
+    func bootstrapAllData() async throws {
+        lastErrorMessage = nil
+        if clientID.isEmpty {
+            _ = try? await refreshClientID()
+        }
+
+        if isAuthenticated {
+            isLoadingLibrary = true
+            defer { isLoadingLibrary = false }
+
+            do {
+                let me = try await fetchCurrentUser()
+                self.currentUser = me
+
+                async let likesTask = fetchLikes(userID: me.id)
+                async let playlistsTask = fetchPlaylists(userID: me.id)
+                async let followingsTask = fetchFollowings(userID: me.id)
+                async let streamTask = fetchStream()
+
+                let likes = (try? await likesTask) ?? []
+                let pls = (try? await playlistsTask) ?? []
+                let artists = (try? await followingsTask) ?? []
+                let stream = (try? await streamTask) ?? []
+
+                self.likedTracks = likes
+                self.likedTrackIDs = Set(likes.map(\.id))
+                self.playlists = pls
+                self.followedArtists = artists
+                self.streamItems = stream
+
+                if let seedTrack = likes.first {
+                    self.recommendedTracks = (try? await fetchRelatedTracks(trackID: seedTrack.id)) ?? []
+                } else {
+                    self.recommendedTracks = (try? await searchTracks(query: "electronic chill", limit: 16)) ?? []
+                }
+            } catch {
+                self.lastErrorMessage = error.localizedDescription
+                throw error
+            }
+        } else {
+            // Гостевой режим: подгружаем свежую подборку для «Главной»
+            self.recommendedTracks = (try? await searchTracks(query: "electronic phonk lofi", limit: 16)) ?? []
+        }
+    }
+
+    // MARK: - Автообновление client_id из веб-бандлов soundcloud.com
+
+    @discardableResult
+    func refreshClientID() async throws -> String {
+        guard let homeURL = URL(string: webBaseURL) else {
+            throw SoundCloudAPIError.invalidURL
+        }
+
+        let session = ProxyURLSessionManager.shared.session
+        var homeReq = URLRequest(url: homeURL)
+        homeReq.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        homeReq.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+
+        let (htmlData, _) = try await session.data(for: homeReq)
+        let html = String(decoding: htmlData, as: UTF8.self)
+
+        let scriptRegex = try NSRegularExpression(pattern: #"https://a-v2\.sndcdn\.com/assets/[^\s"'<>]+\.js"#)
+        let htmlRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        let scriptURLs: [URL] = scriptRegex.matches(in: html, range: htmlRange).compactMap { match in
+            guard let r = Range(match.range, in: html) else { return nil }
+            return URL(string: String(html[r]))
+        }
+
+        guard !scriptURLs.isEmpty else {
+            throw SoundCloudAPIError.clientIDExtractionFailed
+        }
+
+        let idPatterns = [
+            #"client_id\s*:\s*"([a-zA-Z0-9]{32})""#,
+            #"client_id=([a-zA-Z0-9]{32})"#,
+            #""client_id"\s*:\s*"([a-zA-Z0-9]{32})""#
+        ]
+        let compiledPatterns = idPatterns.compactMap { try? NSRegularExpression(pattern: $0) }
+
+        for bundleURL in scriptURLs.reversed().prefix(8) {
+            guard let (jsData, _) = try? await session.data(from: bundleURL) else { continue }
+            let js = String(decoding: jsData, as: UTF8.self)
+            let jsRange = NSRange(js.startIndex..<js.endIndex, in: js)
+
+            for regex in compiledPatterns {
+                if let match = regex.firstMatch(in: js, range: jsRange),
+                   match.numberOfRanges > 1,
+                   let idRange = Range(match.range(at: 1), in: js) {
+                    let extracted = String(js[idRange])
+                    self.clientID = extracted
+                    UserDefaults.standard.set(extracted, forKey: Keys.cachedClientID)
+                    return extracted
+                }
+            }
+        }
+
+        throw SoundCloudAPIError.clientIDExtractionFailed
+    }
+
+    // MARK: - Эндпоинты профиля, медиатеки, ленты и поиска
+
+    func fetchCurrentUser() async throws -> SCUser {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let user: SCUser = try await requestJSON(path: "/me", requiresAuth: true)
+        self.currentUser = user
+        return user
+    }
+
+    func fetchLikes(userID: Int? = nil, limit: Int = 80) async throws -> [SCTrack] {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let uid: Int
+        if let provided = userID ?? currentUser?.id {
+            uid = provided
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+
+        // На SoundCloud API v2 /me/likes отдаёт 404; используем актуальные /users/{id}/likes и /users/{id}/track_likes
+        let candidatePaths = [
+            "/users/\(uid)/likes",
+            "/users/\(uid)/track_likes"
+        ]
+
+        var lastErr: Error?
+        for path in candidatePaths {
+            do {
+                let response: SCCollectionResponse<SCLikeWrapper> = try await requestJSON(
+                    path: path,
+                    query: [
+                        URLQueryItem(name: "limit", value: "\(limit)"),
+                        URLQueryItem(name: "linked_partitioning", value: "1")
+                    ],
+                    requiresAuth: true
+                )
+                let tracks = response.collection.compactMap(\.track).filter { $0.id > 0 }
+                self.likedTracks = tracks
+                self.likedTrackIDs = Set(tracks.map(\.id))
+                return tracks
+            } catch {
+                lastErr = error
+            }
+        }
+        if let lastErr { throw lastErr }
+        return []
+    }
+
+    func fetchPlaylists(userID: Int? = nil) async throws -> [SCPlaylist] {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let uid: Int
+        if let provided = userID ?? currentUser?.id {
+            uid = provided
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+
+        var collected: [SCPlaylist] = []
+        var seen = Set<Int>()
+
+        // 1. Плейлисты пользователя через актуальный API v2 /users/{id}/playlists_without_albums (вместо удалённого /me/playlists)
+        if let userPls: SCCollectionResponse<SCPlaylist> = try? await requestJSON(
+            path: "/users/\(uid)/playlists_without_albums",
+            query: [
+                URLQueryItem(name: "limit", value: "50"),
+                URLQueryItem(name: "linked_partitioning", value: "1")
+            ],
+            requiresAuth: true
+        ) {
+            for pl in userPls.collection where seen.insert(pl.id).inserted {
+                collected.append(pl)
+            }
+        } else if let allUserPls: SCCollectionResponse<SCPlaylist> = try? await requestJSON(
+            path: "/users/\(uid)/playlists",
+            query: [
+                URLQueryItem(name: "limit", value: "50"),
+                URLQueryItem(name: "linked_partitioning", value: "1")
+            ],
+            requiresAuth: true
+        ) {
+            for pl in allUserPls.collection where seen.insert(pl.id).inserted {
+                collected.append(pl)
+            }
+        }
+
+        // 2. Сохранённые / лайкнутые плейлисты из библиотеки (/me/library/all)
+        if let libResponse: SCCollectionResponse<SCLikeWrapper> = try? await requestJSON(
+            path: "/me/library/all",
+            query: [URLQueryItem(name: "limit", value: "50")],
+            requiresAuth: true
+        ) {
+            for item in libResponse.collection {
+                if let pl = item.playlist, seen.insert(pl.id).inserted {
+                    collected.append(pl)
+                }
+            }
+        }
+
+        // 3. Лайкнутые плейлисты из /users/{id}/likes
+        if let likesResponse: SCCollectionResponse<SCLikeWrapper> = try? await requestJSON(
+            path: "/users/\(uid)/likes",
+            query: [
+                URLQueryItem(name: "limit", value: "50"),
+                URLQueryItem(name: "linked_partitioning", value: "1")
+            ],
+            requiresAuth: true
+        ) {
+            for item in likesResponse.collection {
+                if let pl = item.playlist, seen.insert(pl.id).inserted {
+                    collected.append(pl)
+                }
+            }
+        }
+
+        self.playlists = collected
+        return collected
+    }
+
+    func fetchFollowings(userID: Int? = nil) async throws -> [SCUser] {
+        guard isAuthenticated else { return [] }
+        let uid: Int
+        if let provided = userID ?? currentUser?.id {
+            uid = provided
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+        // На SoundCloud API v2 /me/followings отдаёт 404; используем /users/{id}/followings
+        let response: SCCollectionResponse<SCUser> = try await requestJSON(
+            path: "/users/\(uid)/followings",
+            query: [
+                URLQueryItem(name: "limit", value: "60"),
+                URLQueryItem(name: "linked_partitioning", value: "1")
+            ],
+            requiresAuth: true
+        )
+        self.followedArtists = response.collection
+        return response.collection
+    }
+
+    func fetchStream() async throws -> [SCStreamItem] {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        isLoadingStream = true
+        defer { isLoadingStream = false }
+
+        let response: SCCollectionResponse<SCRawStreamEntry>
+        do {
+            response = try await requestJSON(
+                path: "/stream",
+                query: [
+                    URLQueryItem(name: "limit", value: "40"),
+                    URLQueryItem(name: "linked_partitioning", value: "1")
+                ],
+                requiresAuth: true
+            )
+        } catch SoundCloudAPIError.notFound(_) {
+            let uid = currentUser?.id ?? (try await fetchCurrentUser().id)
+            response = try await requestJSON(
+                path: "/stream/users/\(uid)",
+                query: [
+                    URLQueryItem(name: "limit", value: "40"),
+                    URLQueryItem(name: "linked_partitioning", value: "1")
+                ],
+                requiresAuth: true
+            )
+        }
+
+        var items: [SCStreamItem] = []
+        var seenKeys = Set<String>()
+        for entry in response.collection {
+            guard entry.track != nil || entry.playlist != nil else { continue }
+            let id = entry.uuid ?? "\(entry.type ?? "item")_\(entry.track?.id ?? entry.playlist?.id ?? 0)_\(entry.createdAt ?? "")"
+            guard seenKeys.insert(id).inserted else { continue }
+
+            items.append(
+                SCStreamItem(
+                    id: id,
+                    type: entry.type ?? "track",
+                    createdAt: TimeFormatter.parseDate(entry.createdAt),
+                    actor: entry.user ?? entry.track?.user ?? entry.playlist?.user,
+                    track: entry.track,
+                    playlist: entry.playlist
+                )
+            )
+        }
+        self.streamItems = items
+        return items
+    }
+
+    /// Загружает полный список треков плейлиста с догрузкой stub-объектов через `/tracks?ids=...`
+    func fetchPlaylistTracks(playlistID: Int) async throws -> [SCTrack] {
+        let fullPlaylist: SCPlaylist = try await requestJSON(
+            path: "/playlists/\(playlistID)",
+            requiresAuth: isAuthenticated
+        )
+        let rawTracks = fullPlaylist.tracks ?? []
+        if rawTracks.isEmpty { return [] }
+
+        let stubIDs = rawTracks.filter { !$0.isHydrated }.map(\.id)
+        if stubIDs.isEmpty {
+            return rawTracks
+        }
+
+        var hydratedByID: [Int: SCTrack] = [:]
+        for track in rawTracks where track.isHydrated {
+            hydratedByID[track.id] = track
+        }
+
+        // SoundCloud API v2 принимает до ~50 ID за один запрос /tracks?ids=
+        let chunkSize = 45
+        for start in stride(from: 0, to: stubIDs.count, by: chunkSize) {
+            let slice = stubIDs[start..<min(start + chunkSize, stubIDs.count)]
+            let idsParam = slice.map(String.init).joined(separator: ",")
+            if let batch: [SCTrack] = try? await requestJSON(
+                path: "/tracks",
+                query: [URLQueryItem(name: "ids", value: idsParam)],
+                requiresAuth: isAuthenticated
+            ) {
+                for tr in batch {
+                    hydratedByID[tr.id] = tr
+                }
+            }
+        }
+
+        return rawTracks.compactMap { hydratedByID[$0.id] }
+    }
+
+    func fetchRelatedTracks(trackID: Int, limit: Int = 16) async throws -> [SCTrack] {
+        let response: SCCollectionResponse<SCTrack> = try await requestJSON(
+            path: "/tracks/\(trackID)/related",
+            query: [URLQueryItem(name: "limit", value: "\(limit)")],
+            requiresAuth: isAuthenticated
+        )
+        return response.collection
+    }
+
+    func fetchArtistTracks(userID: Int, limit: Int = 35) async throws -> [SCTrack] {
+        let response: SCCollectionResponse<SCTrack> = try await requestJSON(
+            path: "/users/\(userID)/tracks",
+            query: [URLQueryItem(name: "limit", value: "\(limit)")],
+            requiresAuth: isAuthenticated
+        )
+        return response.collection
+    }
+
+    // MARK: - Поиск
+
+    func searchTracks(query: String, limit: Int = 30) async throws -> [SCTrack] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let response: SCCollectionResponse<SCTrack> = try await requestJSON(
+            path: "/search/tracks",
+            query: [
+                URLQueryItem(name: "q", value: trimmed),
+                URLQueryItem(name: "limit", value: "\(limit)")
+            ],
+            requiresAuth: isAuthenticated
+        )
+        return response.collection
+    }
+
+    func searchArtists(query: String, limit: Int = 20) async throws -> [SCUser] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let response: SCCollectionResponse<SCUser> = try await requestJSON(
+            path: "/search/users",
+            query: [
+                URLQueryItem(name: "q", value: trimmed),
+                URLQueryItem(name: "limit", value: "\(limit)")
+            ],
+            requiresAuth: isAuthenticated
+        )
+        return response.collection
+    }
+
+    func searchPlaylists(query: String, limit: Int = 20) async throws -> [SCPlaylist] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let response: SCCollectionResponse<SCPlaylist> = try await requestJSON(
+            path: "/search/playlists",
+            query: [
+                URLQueryItem(name: "q", value: trimmed),
+                URLQueryItem(name: "limit", value: "\(limit)")
+            ],
+            requiresAuth: isAuthenticated
+        )
+        return response.collection
+    }
+
+    // MARK: - Лайк и дизлайк трека (PUT / DELETE /users/{id}/track_likes/{trackId})
+
+    func isTrackLiked(_ trackID: Int) -> Bool {
+        likedTrackIDs.contains(trackID)
+    }
+
+    func toggleLike(for track: SCTrack) async throws {
+        guard isAuthenticated else {
+            throw SoundCloudAPIError.missingToken
+        }
+        let userID: Int
+        if let uid = currentUser?.id {
+            userID = uid
+        } else {
+            userID = try await fetchCurrentUser().id
+        }
+
+        let currentlyLiked = likedTrackIDs.contains(track.id)
+        if currentlyLiked {
+            likedTrackIDs.remove(track.id)
+            likedTracks.removeAll { $0.id == track.id }
+            do {
+                try await requestEmpty(
+                    method: "DELETE",
+                    path: "/users/\(userID)/track_likes/\(track.id)",
+                    requiresAuth: true
+                )
+            } catch {
+                likedTrackIDs.insert(track.id)
+                likedTracks.insert(track, at: 0)
+                throw error
+            }
+        } else {
+            likedTrackIDs.insert(track.id)
+            if !likedTracks.contains(where: { $0.id == track.id }) {
+                likedTracks.insert(track, at: 0)
+            }
+            do {
+                try await requestEmpty(
+                    method: "PUT",
+                    path: "/users/\(userID)/track_likes/\(track.id)",
+                    requiresAuth: true
+                )
+            } catch {
+                likedTrackIDs.remove(track.id)
+                likedTracks.removeAll { $0.id == track.id }
+                throw error
+            }
+        }
+    }
+
+    // MARK: - Выбор максимального качества потока (приоритет Go+ HQ AAC 256 / Progressive MP3 / AAC 160 + обработка 404 и DRM)
+
+    func resolveBestStream(
+        for track: SCTrack,
+        quality: AudioQualityPreference,
+        allowTrackRefreshOn404: Bool = true
+    ) async throws -> ResolvedAudioStream {
+        if track.isBlockedInRegion {
+            throw SoundCloudAPIError.trackBlockedInRegion
+        }
+
+        var workingTrack = track
+        if workingTrack.media?.transcodings?.isEmpty != false {
+            do {
+                let hydrated: SCTrack = try await requestJSON(
+                    path: "/tracks/\(track.id)",
+                    requiresAuth: isAuthenticated
+                )
+                workingTrack = hydrated
+            } catch SoundCloudAPIError.notFound(_) {
+                throw SoundCloudAPIError.streamNotFound404
+            } catch {
+                throw SoundCloudAPIError.noPlayableStream
+            }
+        }
+
+        let allTranscodings = workingTrack.media?.transcodings ?? []
+        guard !allTranscodings.isEmpty else {
+            throw SoundCloudAPIError.noPlayableStream
+        }
+
+        func isEncrypted(_ t: SCTranscoding) -> Bool {
+            let proto = (t.format?.protocol ?? "").lowercased()
+            let url = (t.url ?? "").lowercased()
+            return proto.contains("encrypted") || url.contains("encrypted")
+        }
+
+        let clearTranscodings = allTranscodings.filter { !isEncrypted($0) }
+        guard !clearTranscodings.isEmpty else {
+            throw SoundCloudAPIError.drmProtectedTrack
+        }
+
+        let fullStreams = clearTranscodings.filter { $0.snipped != true }
+        let pool = fullStreams.isEmpty ? clearTranscodings : fullStreams
+
+        func score(_ t: SCTranscoding) -> Int {
+            let proto = (t.format?.protocol ?? "").lowercased()
+            let preset = (t.preset ?? "").lowercased()
+            let qual = (t.quality ?? "").lowercased()
+
+            switch quality {
+            case .highGoPlus:
+                // 1. Go+ High Quality AAC 256 кбит/с
+                if qual == "hq" || preset.contains("256") { return 100 }
+                // 2. Progressive MP3 (прямой файл)
+                if proto == "progressive" { return 90 }
+                // 3. HLS AAC 160 кбит/с (современный стандарт SoundCloud SQ)
+                if preset.contains("aac_160") { return 85 }
+                // 4. HLS MP3 / Opus SQ
+                if qual == "sq" && !preset.contains("abr") { return 75 }
+                // 5. Адаптивный HLS abr_sq
+                if preset.contains("abr") { return 65 }
+                // 6. AAC 96 кбит/с
+                return 50
+            case .standard:
+                if proto == "progressive" { return 95 }
+                if preset.contains("aac_160") { return 90 }
+                if qual == "sq" && !preset.contains("abr") { return 80 }
+                if preset.contains("aac_96") { return 75 }
+                if qual == "hq" { return 70 }
+                return 60
+            }
+        }
+
+        let sorted = pool.sorted { score($0) > score($1) }
+        var encountered404 = false
+        var lastError: Error?
+
+        for candidate in sorted {
+            guard let transcodingURL = candidate.url else { continue }
+            var streamQuery: [URLQueryItem] = []
+            if let trackAuth = workingTrack.trackAuthorization, !trackAuth.isEmpty {
+                streamQuery.append(URLQueryItem(name: "track_authorization", value: trackAuth))
+            }
+
+            do {
+                let resolution: SCStreamResolution = try await requestJSON(
+                    fullURLString: transcodingURL,
+                    query: streamQuery,
+                    requiresAuth: isAuthenticated
+                )
+                guard let directURL = URL(string: resolution.url) else { continue }
+
+                let proto = (candidate.format?.protocol ?? "").lowercased()
+                let preset = (candidate.preset ?? "").lowercased()
+                let qual = (candidate.quality ?? "").lowercased()
+                let isHLS = proto == "hls" || directURL.pathExtension.lowercased() == "m3u8" || resolution.url.contains(".m3u8")
+
+                let badge: String
+                if qual == "hq" || preset.contains("256") {
+                    badge = "AAC 256 Go+"
+                } else if !isHLS {
+                    badge = "MP3"
+                } else if preset.contains("160") {
+                    badge = "AAC 160"
+                } else if preset.contains("opus") {
+                    badge = "OPUS"
+                } else {
+                    badge = "AAC"
+                }
+
+                return ResolvedAudioStream(url: directURL, qualityBadge: badge, isHLS: isHLS)
+            } catch SoundCloudAPIError.notFound(_) {
+                encountered404 = true
+                lastError = SoundCloudAPIError.streamNotFound404
+                continue
+            } catch SoundCloudAPIError.httpError(let code, _) where code == 404 {
+                encountered404 = true
+                lastError = SoundCloudAPIError.streamNotFound404
+                continue
+            } catch {
+                lastError = error
+            }
+        }
+
+        // Если все transcodings отдали 404 (например, протух track_authorization из кэша), перезапрашиваем /tracks/{id} один раз
+        if encountered404 && allowTrackRefreshOn404 {
+            if let refreshedTrack: SCTrack = try? await requestJSON(
+                path: "/tracks/\(track.id)",
+                requiresAuth: isAuthenticated
+            ) {
+                return try await resolveBestStream(
+                    for: refreshedTrack,
+                    quality: quality,
+                    allowTrackRefreshOn404: false
+                )
+            }
+        }
+
+        if encountered404 {
+            throw SoundCloudAPIError.streamNotFound404
+        }
+        throw lastError ?? SoundCloudAPIError.noPlayableStream
+    }
+
+    // MARK: - Универсальный HTTP-клиент через ProxyURLSessionManager с автообновлением client_id
+
+    private func requestJSON<T: Decodable>(
+        method: String = "GET",
+        path: String? = nil,
+        fullURLString: String? = nil,
+        query: [URLQueryItem] = [],
+        requiresAuth: Bool = false
+    ) async throws -> T {
+        let data = try await executeRequest(
+            method: method,
+            path: path,
+            fullURLString: fullURLString,
+            query: query,
+            requiresAuth: requiresAuth,
+            allowClientIDRetry: true
+        )
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func requestEmpty(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        requiresAuth: Bool = true
+    ) async throws {
+        _ = try await executeRequest(
+            method: method,
+            path: path,
+            fullURLString: nil,
+            query: query,
+            requiresAuth: requiresAuth,
+            allowClientIDRetry: true
+        )
+    }
+
+    private func executeRequest(
+        method: String,
+        path: String?,
+        fullURLString: String?,
+        query: [URLQueryItem],
+        requiresAuth: Bool,
+        allowClientIDRetry: Bool
+    ) async throws -> Data {
+        let baseString: String
+        if let fullURLString {
+            baseString = fullURLString
+        } else if let path {
+            baseString = path.hasPrefix("http") ? path : "\(apiBaseURL)\(path)"
+        } else {
+            throw SoundCloudAPIError.invalidURL
+        }
+
+        guard var components = URLComponents(string: baseString) else {
+            throw SoundCloudAPIError.invalidURL
+        }
+
+        var items = components.queryItems ?? []
+        items.append(contentsOf: query)
+        if !items.contains(where: { $0.name == "client_id" }) {
+            items.append(URLQueryItem(name: "client_id", value: clientID))
+        }
+        if !items.contains(where: { $0.name == "app_locale" }) {
+            items.append(URLQueryItem(name: "app_locale", value: "ru"))
+        }
+        components.queryItems = items
+
+        guard let finalURL = components.url else {
+            throw SoundCloudAPIError.invalidURL
+        }
+
+        var request = URLRequest(url: finalURL)
+        request.httpMethod = method
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
+
+        if requiresAuth || !oauthToken.isEmpty {
+            if !oauthToken.isEmpty {
+                request.setValue("OAuth \(oauthToken)", forHTTPHeaderField: "Authorization")
+            } else if requiresAuth {
+                throw SoundCloudAPIError.missingToken
+            }
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await ProxyURLSessionManager.shared.session.data(for: request)
+        } catch {
+            throw SoundCloudAPIError.networkError(error.localizedDescription)
+        }
+
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        if (200...299).contains(status) {
+            return data
+        }
+
+        // Если client_id устарел (401 / 403), автоматически парсим свежий client_id из бандлов и повторяем запрос 1 раз
+        if (status == 401 || status == 403) && allowClientIDRetry {
+            if (try? await refreshClientID()) != nil {
+                var cleanQuery = query.filter { $0.name != "client_id" }
+                cleanQuery.append(URLQueryItem(name: "client_id", value: clientID))
+                return try await executeRequest(
+                    method: method,
+                    path: path,
+                    fullURLString: fullURLString,
+                    query: cleanQuery,
+                    requiresAuth: requiresAuth,
+                    allowClientIDRetry: false
+                )
+            }
+        }
+
+        if status == 401 {
+            throw SoundCloudAPIError.unauthorized
+        }
+
+        if status == 404 {
+            throw SoundCloudAPIError.notFound(path ?? finalURL.path)
+        }
+
+        let bodyPreview = String(data: data.prefix(180), encoding: .utf8) ?? ""
+        throw SoundCloudAPIError.httpError(status, bodyPreview)
+    }
+}
