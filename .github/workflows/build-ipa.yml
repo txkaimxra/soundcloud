@@ -14,7 +14,7 @@ on:
 jobs:
   build-ipa:
     name: Сборка SCMusic.ipa (macOS + XcodeGen)
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Клонирование репозитория
