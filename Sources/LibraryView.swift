@@ -15,118 +15,130 @@ struct LibraryView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                // Чистый список категорий Apple Music (прямо на фоне с тонкими разделителями, без серой плашки)
+            VStack(alignment: .leading, spacing: 20) {
+                // Шапка «Медиатека» 1-в-1 Apple Music iOS 26: заголовок 34pt .bold и стеклянная капсула 36pt на одной оси
+                HStack(alignment: .center, spacing: 12) {
+                    Text("Медиатека")
+                        .font(.system(size: 34, weight: .bold, design: .default))
+                        .tracking(-0.4)
+                        .foregroundStyle(.primary)
+
+                    Spacer()
+
+                    HStack(spacing: 2) {
+                        Button {
+                            Task { try? await api.bootstrapAllData() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.88))
+                        .accessibilityLabel("Обновить медиатеку")
+
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.88))
+                        .accessibilityLabel("Настройки")
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 36)
+                    .interactiveGlassCapsule()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+                // Чистый список категорий 1-в-1 Apple Music iOS 26 (без счётчиков, Divider по левому краю текста 64pt)
                 VStack(spacing: 0) {
                     NavigationLink {
                         AllPlaylistsListView()
                     } label: {
                         libraryCategoryRow(
                             icon: "music.note.list",
-                            title: "Плейлисты",
-                            countText: api.playlists.isEmpty ? nil : "\(api.playlists.count)"
+                            title: "Плейлисты"
                         )
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 56)
+                    Divider().padding(.leading, 64)
 
                     NavigationLink {
                         FollowedArtistsListView()
                     } label: {
                         libraryCategoryRow(
                             icon: "music.mic",
-                            title: "Артисты",
-                            countText: api.followedArtists.isEmpty ? nil : "\(api.followedArtists.count)"
+                            title: "Артисты"
                         )
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 56)
+                    Divider().padding(.leading, 64)
 
                     NavigationLink {
                         PlaylistDetailView(mode: .liked)
                     } label: {
                         libraryCategoryRow(
                             icon: "heart.fill",
-                            title: "Любимые треки",
-                            countText: api.likedTracks.isEmpty ? nil : "\(api.likedTracks.count)"
+                            title: "Любимые треки"
                         )
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 56)
+                    Divider().padding(.leading, 64)
 
                     NavigationLink {
                         PlaylistDetailView(mode: .offline)
                     } label: {
                         libraryCategoryRow(
                             icon: "arrow.down.circle.fill",
-                            title: "Скачанное",
-                            countText: cache.cachedRecords.isEmpty ? nil : "\(cache.cachedRecords.count)"
+                            title: "Скачанное"
                         )
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
-                    Divider().padding(.leading, 20)
+                    Divider().padding(.leading, 64)
                 }
 
                 // Секция «Недавно добавленное» — сетка 2 колонки с непрерывными скруглениями 14pt
                 recentlyAddedGridSection
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
             }
-            .padding(.top, 4)
         }
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationTitle("Медиатека")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    Task { try? await api.bootstrapAllData() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .accessibilityLabel("Обновить медиатеку")
-
-                Button(action: onOpenSettings) {
-                    Image(systemName: "slider.horizontal.3")
-                }
-                .accessibilityLabel("Настройки")
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             try? await api.bootstrapAllData()
         }
     }
 
-    private func libraryCategoryRow(icon: String, title: String, countText: String?) -> some View {
-        HStack(spacing: 12) {
+    private func libraryCategoryRow(icon: String, title: String) -> some View {
+        HStack(spacing: 14) {
             Image(systemName: icon)
-                .font(.system(size: 22, weight: .regular))
+                .font(.system(size: 23, weight: .regular))
                 .foregroundStyle(theme.accentColor)
-                .frame(width: 32, alignment: .center)
+                .frame(width: 34, height: 34, alignment: .center)
 
             Text(title)
-                .font(.system(size: 20, weight: .regular))
+                .font(.system(size: 22, weight: .regular))
                 .foregroundStyle(.primary)
 
             Spacer()
 
-            if let countText {
-                Text(countText)
-                    .font(.system(size: 15))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-
             Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 20)
-        .frame(height: 52)
+        .padding(.horizontal, 16)
+        .frame(height: 54)
         .contentShape(Rectangle())
     }
 
@@ -162,7 +174,7 @@ struct LibraryView: View {
                     NavigationLink {
                         PlaylistDetailView(mode: .liked)
                     } label: {
-                        VStack(alignment: .leading, spacing: 7) {
+                        VStack(alignment: .leading, spacing: 6) {
                             GeometryReader { geo in
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -181,15 +193,19 @@ struct LibraryView: View {
                             }
                             .aspectRatio(1, contentMode: .fit)
 
-                            Text("Любимые треки")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Любимые треки")
+                                    .font(.system(size: 15, weight: .regular))
+                                    .lineSpacing(1)
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                                    .lineLimit(2)
 
-                            Text(TimeFormatter.russianTrackCount(api.likedTracks.count))
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                Text(TimeFormatter.russianTrackCount(api.likedTracks.count))
+                                    .font(.system(size: 15, weight: .regular))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
@@ -198,7 +214,7 @@ struct LibraryView: View {
                         NavigationLink {
                             PlaylistDetailView(mode: .playlist(playlist))
                         } label: {
-                            VStack(alignment: .leading, spacing: 7) {
+                            VStack(alignment: .leading, spacing: 6) {
                                 GeometryReader { geo in
                                     ArtworkImageView(
                                         url: playlist.highResArtworkURL,
@@ -209,15 +225,19 @@ struct LibraryView: View {
                                 }
                                 .aspectRatio(1, contentMode: .fit)
 
-                                Text(playlist.displayTitle)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(playlist.displayTitle)
+                                        .font(.system(size: 15, weight: .regular))
+                                        .lineSpacing(1)
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(2)
 
-                                Text(playlist.authorName)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    Text(playlist.authorName)
+                                        .font(.system(size: 15, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
                         }
                         .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
@@ -277,6 +297,7 @@ struct AllPlaylistsListView: View {
         .scrollContentBackground(.hidden)
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .toolbar(.visible, for: .navigationBar)
         .navigationTitle("Плейлисты")
         .navigationBarTitleDisplayMode(.large)
         .searchable(text: $filterText, prompt: "Найти плейлист")
@@ -329,6 +350,7 @@ struct FollowedArtistsListView: View {
         .scrollContentBackground(.hidden)
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .toolbar(.visible, for: .navigationBar)
         .navigationTitle("Артисты")
         .navigationBarTitleDisplayMode(.large)
         .searchable(text: $filterText, prompt: "Найти артиста")

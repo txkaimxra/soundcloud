@@ -75,7 +75,8 @@ struct FullPlayerView: View {
     var body: some View {
         GeometryReader { geo in
             let windowInsets = Self.currentWindowSafeAreaInsets
-            let safeTop = max(geo.safeAreaInsets.top, windowInsets.top)
+            let rawTop = max(geo.safeAreaInsets.top, windowInsets.top)
+            let safeTop = rawTop > 20 ? rawTop : 59
             let safeBottom = max(geo.safeAreaInsets.bottom, windowInsets.bottom)
             let artworkSide = min(geo.size.width - 48, geo.size.height * 0.42)
             let isFullBleed = (centerMode == .artwork && theme.artworkStyle == .fullBleed)
@@ -103,10 +104,10 @@ struct FullPlayerView: View {
                     .allowsHitTesting(false)
 
                 VStack(spacing: 0) {
-                    // Нативный верхний граббер (36x5pt, white 0.35) строго ниже Dynamic Island / status bar
+                    // Нативный верхний граббер (36x5pt, white 0.35) строго ниже Dynamic Island / status bar (+16pt запас в компактном режиме)
                     grabberHandle
-                        .padding(.top, safeTop + 6)
-                        .padding(.bottom, centerMode == .artwork ? 8 : 14)
+                        .padding(.top, safeTop + 8)
+                        .padding(.bottom, centerMode == .artwork ? 8 : 16)
 
                     if centerMode == .artwork {
                         if isFullBleed {
@@ -1155,18 +1156,21 @@ private struct PlayerScrubberContainer: View {
     let combinedBadge: String
 
     @State private var isScrubbing: Bool = false
-    @State private var scrubFraction: Double = 0
+    @State private var scrubProgress: Double = 0
 
     var body: some View {
-        let activeFraction = isScrubbing ? scrubFraction : ticker.progressFraction
-        let displayedElapsed = isScrubbing ? (ticker.duration * scrubFraction) : ticker.currentTime
+        let activeFraction = isScrubbing ? scrubProgress : ticker.progressFraction
+        let displayedElapsed = isScrubbing ? (ticker.duration * scrubProgress) : ticker.currentTime
         let displayedRemaining = max(0, ticker.duration - displayedElapsed)
 
         let fractionBinding = Binding<Double>(
             get: { activeFraction },
             set: { newVal in
-                scrubFraction = newVal
-                AudioPlayerManager.shared.updateScrubPreview(fraction: newVal)
+                if !isScrubbing {
+                    isScrubbing = true
+                    AudioPlayerManager.shared.beginScrubbing()
+                }
+                scrubProgress = newVal
             }
         )
 
@@ -1174,10 +1178,20 @@ private struct PlayerScrubberContainer: View {
             if scrubberStyle == .soundcloudWaveform, let bars = waveformBars, !bars.isEmpty {
                 SoundCloudWaveformScrubber(
                     bars: bars,
-                    fraction: fractionBinding
-                ) { editing in
-                    handleEditingChanged(editing)
-                }
+                    fraction: fractionBinding,
+                    onEditingChanged: { editing in
+                        if editing {
+                            scrubProgress = ticker.progressFraction
+                            isScrubbing = true
+                            AudioPlayerManager.shared.beginScrubbing()
+                        }
+                    },
+                    onCommit: { finalFrac in
+                        scrubProgress = finalFrac
+                        AudioPlayerManager.shared.endScrubbing(atFraction: finalFrac)
+                        isScrubbing = false
+                    }
+                )
             } else {
                 ElasticBarSlider(
                     value: fractionBinding,
@@ -1187,7 +1201,16 @@ private struct PlayerScrubberContainer: View {
                     restHeight: 7,
                     activeHeight: 12,
                     onEditingChanged: { editing in
-                        handleEditingChanged(editing)
+                        if editing {
+                            scrubProgress = ticker.progressFraction
+                            isScrubbing = true
+                            AudioPlayerManager.shared.beginScrubbing()
+                        }
+                    },
+                    onCommit: { finalFrac in
+                        scrubProgress = finalFrac
+                        AudioPlayerManager.shared.endScrubbing(atFraction: finalFrac)
+                        isScrubbing = false
                     }
                 )
             }
@@ -1221,17 +1244,6 @@ private struct PlayerScrubberContainer: View {
                     .foregroundStyle(isScrubbing ? Color.white : Color.white.opacity(0.58))
                     .animation(.easeInOut(duration: 0.16), value: isScrubbing)
             }
-        }
-    }
-
-    private func handleEditingChanged(_ editing: Bool) {
-        if editing {
-            scrubFraction = ticker.progressFraction
-            isScrubbing = true
-            AudioPlayerManager.shared.beginScrubbing()
-        } else {
-            AudioPlayerManager.shared.endScrubbing(atFraction: scrubFraction)
-            isScrubbing = false
         }
     }
 }

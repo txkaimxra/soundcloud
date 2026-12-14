@@ -35,10 +35,51 @@ struct StreamView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                // Шапка «Поток» 34pt .bold на одной оси со стеклянной капсулой кнопок (36pt)
+                HStack(alignment: .center, spacing: 12) {
+                    Text("Поток")
+                        .font(.system(size: 34, weight: .bold, design: .default))
+                        .tracking(-0.4)
+                        .foregroundStyle(.primary)
+
+                    Spacer()
+
+                    HStack(spacing: 2) {
+                        if api.isAuthenticated {
+                            Button {
+                                Task { _ = try? await api.fetchStream() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 38, height: 36)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.88))
+                            .accessibilityLabel("Обновить поток")
+                        }
+
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.88))
+                        .accessibilityLabel("Настройки")
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 36)
+                    .interactiveGlassCapsule()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
                 if !api.isAuthenticated {
                     unauthenticatedStreamState
-                        .padding(.horizontal, 20)
-                        .padding(.top, 20)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
                 } else {
                     // Стеклянные фильтры потока с пружинным AppleMusicButtonStyle
                     HStack(spacing: 8) {
@@ -68,8 +109,7 @@ struct StreamView: View {
 
                         Spacer()
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 4)
+                    .padding(.horizontal, 16)
 
                     if api.isLoadingStream && api.streamItems.isEmpty {
                         VStack(spacing: 12) {
@@ -99,12 +139,12 @@ struct StreamView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
                                 streamRow(for: item)
-                                    .padding(.horizontal, 20)
+                                    .padding(.horizontal, 16)
                                     .padding(.vertical, 10)
 
                                 if index < filteredItems.count - 1 {
                                     Divider()
-                                        .padding(.leading, 20)
+                                        .padding(.leading, 76)
                                 }
                             }
                         }
@@ -114,20 +154,7 @@ struct StreamView: View {
         }
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationTitle("Поток")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .toolbar {
-            if api.isAuthenticated {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { _ = try? await api.fetchStream() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             if api.isAuthenticated {
                 _ = try? await api.fetchStream()

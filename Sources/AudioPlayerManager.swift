@@ -1365,25 +1365,10 @@ final class AudioPlayerManager: ObservableObject {
             } catch {
                 if Task.isCancelled { return }
 
-                // 5. Резервный плеер YouTube IFrame API (WKWebView) для официальных релизов / Topic-каналов, когда нет открытого HLS на SC
+                // 5. Автоматический запуск резервного плеера YouTube IFrame API (WKWebView) для официальных релизов / Topic
                 if let scErr = error as? SoundCloudAPIError, scErr.isSkippableTrackError {
-                    let ytVideoIDs = await YouTubeEmbedPlayer.shared.searchOfficialAudioVideoIDs(for: track)
-                    if Task.isCancelled || self.currentTrack?.id != track.id { return }
-                    if !ytVideoIDs.isEmpty {
-                        self.isUsingYouTubeEmbed = true
-                        self.isUsingDSPEngine = false
-                        self.activeStreamBadge = "YT Official"
-                        self.playbackError = nil
-                        self.isBuffering = true
-                        self.isPlaying = true
-                        self.consecutiveSkippedTracks = 0
-                        self.showToast("Источник: YT Official", icon: "play.rectangle.fill")
-                        YouTubeEmbedPlayer.shared.playCandidates(
-                            ytVideoIDs,
-                            startSeconds: initialSeekSeconds,
-                            playbackRate: self.speedPreset.rawValue
-                        )
-                        self.updateNowPlayingInfo()
+                    let started = await self.attemptYouTubeEmbedFallback(for: track, initialSeekSeconds: initialSeekSeconds)
+                    if started || Task.isCancelled || self.currentTrack?.id != track.id {
                         return
                     }
                 }
@@ -1391,6 +1376,33 @@ final class AudioPlayerManager: ObservableObject {
                 self.handleLoadFailure(error: error)
             }
         }
+    }
+
+    private func attemptYouTubeEmbedFallback(for track: SCTrack, initialSeekSeconds: TimeInterval) async -> Bool {
+        let ytVideoIDs = await YouTubeEmbedPlayer.shared.searchOfficialAudioVideoIDs(for: track)
+        guard !Task.isCancelled, currentTrack?.id == track.id, !ytVideoIDs.isEmpty else {
+            return false
+        }
+        avPlayer.pause()
+        avPlayer.replaceCurrentItem(with: nil)
+        deckA.stop()
+        deckB.stop()
+
+        isUsingYouTubeEmbed = true
+        isUsingDSPEngine = false
+        activeStreamBadge = "YT Official"
+        playbackError = nil
+        isBuffering = true
+        isPlaying = true
+        consecutiveSkippedTracks = 0
+        showToast("Источник: YT Official", icon: "play.rectangle.fill")
+        YouTubeEmbedPlayer.shared.playCandidates(
+            ytVideoIDs,
+            startSeconds: initialSeekSeconds,
+            playbackRate: speedPreset.rawValue
+        )
+        updateNowPlayingInfo()
+        return true
     }
 
     private func handleLoadFailure(error: Error) {
@@ -1749,7 +1761,17 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     self.updateNowPlayingInfo()
                 case .failed:
-                    self.handleLoadFailure(error: SoundCloudAPIError.streamNotFound404)
+                    if let failedTrack = self.currentTrack {
+                        Task { [weak self] in
+                            guard let self else { return }
+                            let started = await self.attemptYouTubeEmbedFallback(for: failedTrack, initialSeekSeconds: initialSeekSeconds)
+                            if !started && self.currentTrack?.id == failedTrack.id {
+                                self.handleLoadFailure(error: SoundCloudAPIError.streamNotFound404)
+                            }
+                        }
+                    } else {
+                        self.handleLoadFailure(error: SoundCloudAPIError.streamNotFound404)
+                    }
                 case .unknown:
                     break
                 @unknown default:

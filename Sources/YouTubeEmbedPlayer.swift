@@ -51,7 +51,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         let contentController = WKUserContentController()
         config.userContentController = contentController
 
-        self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 2, height: 2), configuration: config)
+        self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 220, height: 220), configuration: config)
         super.init()
 
         contentController.add(WeakScriptMessageProxy(target: self), name: "ytBridge")
@@ -72,17 +72,21 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         let cleaned = LyricsService.cleanTrackQuery(rawTitle: track.displayTitle, rawArtist: track.artistName)
         let baseTitle = cleaned.title.isEmpty ? track.displayTitle : cleaned.title
         let baseArtist = cleaned.artist.isEmpty ? track.artistName : cleaned.artist
-        let targetDuration = track.realTrackDurationSeconds
+        let rawTargetDuration = track.realTrackDurationSeconds
+        let targetDuration = (rawTargetDuration > 45.0 && (!track.isPreviewOnly || (track.fullDuration ?? 0) > 45_000)) ? rawTargetDuration : 0
 
         let queries = [
             "\(baseArtist) - \(baseTitle) Topic",
-            "\(baseArtist) - \(baseTitle) Official Audio"
+            "\(baseArtist) - \(baseTitle) Official Audio",
+            "\(baseArtist) \(baseTitle)"
         ]
 
         var collected: [String] = []
         var seen = Set<String>()
 
-        for q in queries {
+        for (index, q) in queries.enumerated() {
+            // Третий широкий запрос используем только если Topic и Official Audio ничего не нашли
+            if index == 2 && !collected.isEmpty { break }
             let found = await performPublicYouTubeSearch(
                 query: q,
                 artist: baseArtist,
@@ -92,7 +96,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
             for id in found where seen.insert(id).inserted {
                 collected.append(id)
             }
-            if collected.count >= 3 { break }
+            if collected.count >= 4 { break }
         }
 
         if !collected.isEmpty {
@@ -128,6 +132,8 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
             forHTTPHeaderField: "User-Agent"
         )
         req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        // Обходим EU-заглушку consent.youtube.com на европейских прокси
+        req.setValue("SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODI5LjA3X3AxGgJlbiACGgYIgJnPpwY; CONSENT=YES+cb", forHTTPHeaderField: "Cookie")
 
         let session = ProxyURLSessionManager.shared.session
         guard let (data, resp) = try? await session.data(for: req),
@@ -172,20 +178,23 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         ]
         let clipKeywords = ["official video", "official music video", "music video"]
 
-        var candidates: [YTSearchCandidate] = []
+        var strictCandidates: [YTSearchCandidate] = []
+        var relaxedCandidates: [YTSearchCandidate] = []
 
         for vr in renderers.prefix(25) {
             guard let videoId = vr["videoId"] as? String, videoId.count == 11 else { continue }
 
-            // Пропускаем live-трансляции без фиксированной длительности
-            guard let lengthStr = extractText(from: vr["lengthText"]),
+            // Извлекаем длительность из lengthText или thumbnailOverlays
+            let lengthStr = extractText(from: vr["lengthText"]) ?? extractOverlayDurationText(from: vr)
+            guard let lengthStr,
                   let dur = parseDurationText(lengthStr),
-                  dur >= 35 else {
+                  dur >= 35,
+                  dur <= 1200 else {
                 continue
             }
 
-            // Проверка длительности ±8 сек от оригинального трека
-            if targetDuration > 35 && abs(dur - targetDuration) > 8.0 {
+            let durationDiff = targetDuration > 45 ? abs(dur - targetDuration) : 0
+            if targetDuration > 45 && durationDiff > 16.0 {
                 continue
             }
 
@@ -225,25 +234,39 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
                     score -= 35
                 }
             }
-            if targetDuration > 35 {
-                let diff = abs(dur - targetDuration)
-                score += max(0, 16 - Int(diff * 2))
+            if targetDuration > 45 {
+                score += max(0, 16 - Int(durationDiff * 2))
             }
 
-            candidates.append(
-                YTSearchCandidate(
-                    videoId: videoId,
-                    title: videoTitle,
-                    channel: channelName,
-                    durationSeconds: dur,
-                    score: score
-                )
+            let candidate = YTSearchCandidate(
+                videoId: videoId,
+                title: videoTitle,
+                channel: channelName,
+                durationSeconds: dur,
+                score: score
             )
+            if targetDuration <= 45 || durationDiff <= 8.0 {
+                strictCandidates.append(candidate)
+            } else {
+                relaxedCandidates.append(candidate)
+            }
         }
 
-        return candidates
+        let pool = strictCandidates.isEmpty ? relaxedCandidates : strictCandidates
+        return pool
             .sorted { $0.score > $1.score }
             .map(\.videoId)
+    }
+
+    private nonisolated static func extractOverlayDurationText(from vr: [String: Any]) -> String? {
+        guard let overlays = vr["thumbnailOverlays"] as? [[String: Any]] else { return nil }
+        for ov in overlays {
+            if let timeStatus = ov["thumbnailOverlayTimeStatusRenderer"] as? [String: Any],
+               let txt = extractText(from: timeStatus["text"]) {
+                return txt
+            }
+        }
+        return nil
     }
 
     private nonisolated static func sliceYTInitialDataJSON(from html: String) -> String? {
@@ -430,6 +453,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
         <html>
         <head>
             <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+            <meta name="referrer" content="strict-origin-when-cross-origin">
             <style>
                 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
                 #player { width: 100%; height: 100%; }
@@ -573,12 +597,13 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
 
 struct YouTubeEmbedHostView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
-        let container = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
         container.backgroundColor = .clear
         container.isUserInteractionEnabled = false
 
         let wv = YouTubeEmbedPlayer.shared.webView
         wv.frame = container.bounds
+        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.addSubview(wv)
         return container
     }

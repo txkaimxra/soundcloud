@@ -19,6 +19,8 @@ enum SoundCloudAPIError: LocalizedError {
         switch self {
         case .noPlayableStream, .streamNotFound404, .drmProtectedTrack, .trackBlockedInRegion, .previewOnlyTrack:
             return true
+        case .httpError(let code, _) where code == 403 || code == 404:
+            return true
         default:
             return false
         }
@@ -41,7 +43,7 @@ enum SoundCloudAPIError: LocalizedError {
         case .streamNotFound404:
             return "Аудиопоток недоступен (HTTP 404): трек удалён автором или ограничен в регионе."
         case .drmProtectedTrack:
-            return "Трек защищён DRM правообладателя и не имеет открытого аудиопотока."
+            return "Нет доступного совместимого источника воспроизведения для этого трека."
         case .trackBlockedInRegion:
             return "Этот трек недоступен в текущем регионе. Попробуйте включить прокси другой страны."
         case .previewOnlyTrack:
@@ -905,6 +907,7 @@ final class SoundCloudAPI: ObservableObject {
         }
 
         let targetDuration = track.realTrackDurationSeconds
+        let hasReliableFullDuration = targetDuration > 45.0 && (!track.isPreviewOnly || (track.fullDuration ?? 0) > 45_000)
         let artistLower = cleaned.artist.lowercased()
         let titleLower = cleaned.title.lowercased()
 
@@ -914,11 +917,13 @@ final class SoundCloudAPI: ObservableObject {
                   !item.isPreviewOnly else {
                 return false
             }
-            if targetDuration > 15 {
+            if hasReliableFullDuration {
                 let candidateDur = item.realTrackDurationSeconds
                 guard candidateDur > 15, abs(candidateDur - targetDuration) <= 6.0 else {
                     return false
                 }
+            } else if item.realTrackDurationSeconds < 45 {
+                return false
             }
             let transcodings = item.media?.transcodings ?? []
             return transcodings.contains { Self.isStandardCompatibleTranscoding($0) && $0.snipped != true }

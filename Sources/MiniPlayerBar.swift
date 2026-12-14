@@ -5,6 +5,7 @@ import UIKit
 /// Поддерживает горизонтальный свайп влево/вправо для переключения треков с тактильным откликом.
 struct MiniPlayerBar: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var theme = ThemeManager.shared
 
@@ -18,9 +19,10 @@ struct MiniPlayerBar: View {
 
     var body: some View {
         let hasTrack = player.currentTrack != nil
+        let isDark = theme.isDark(in: colorScheme)
 
-        HStack(spacing: isInline ? 9 : 11) {
-            // Обложка трека или заглушка в простое
+        HStack(spacing: isInline ? 9 : 10) {
+            // Обложка трека 36×36pt (cornerRadius: 8pt) или заглушка в простое
             Group {
                 if let track = player.currentTrack {
                     ArtworkImageView(
@@ -38,13 +40,13 @@ struct MiniPlayerBar: View {
                     }
                 }
             }
-            .frame(width: isInline ? 30 : 38, height: isInline ? 30 : 38)
+            .frame(width: isInline ? 30 : 36, height: isInline ? 30 : 36)
 
-            // Название трека и артист (или «Не исполняется»)
+            // Название трека (14pt .semibold) и артист (13pt .regular)
             if let track = player.currentTrack {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(track.displayTitle)
-                        .font(.system(size: isInline ? 13 : 15, weight: .semibold))
+                        .font(.system(size: isInline ? 13 : 14, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
@@ -56,7 +58,7 @@ struct MiniPlayerBar: View {
                                 .lineLimit(1)
                         } else {
                             Text(track.artistName)
-                                .font(.system(size: 12, weight: .regular))
+                                .font(.system(size: 13, weight: .regular))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -65,15 +67,15 @@ struct MiniPlayerBar: View {
                 .offset(x: swipeOffset)
             } else {
                 Text("Не исполняется")
-                    .font(.system(size: isInline ? 13 : 15, weight: .medium))
+                    .font(.system(size: isInline ? 13 : 14, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
-            // Кнопки управления воспроизведением с пружинным AppleMusicButtonStyle
-            HStack(spacing: isInline ? 2 : 4) {
+            // Кнопки play/pause и forward (20pt .semibold, интервал 18pt)
+            HStack(spacing: isInline ? 10 : 18) {
                 Button {
                     player.togglePlayPause()
                 } label: {
@@ -83,12 +85,12 @@ struct MiniPlayerBar: View {
                                 .scaleEffect(0.8)
                         } else {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: isInline ? 16 : 19, weight: .semibold))
+                                .font(.system(size: isInline ? 17 : 20, weight: .semibold))
                                 .foregroundStyle(hasTrack ? Color.primary : Color.secondary.opacity(0.4))
                                 .contentTransition(.symbolEffect(.replace))
                         }
                     }
-                    .frame(width: isInline ? 32 : 36, height: 36)
+                    .frame(width: 28, height: 32)
                     .contentShape(Circle())
                 }
                 .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.86))
@@ -99,9 +101,9 @@ struct MiniPlayerBar: View {
                         player.playNextTrack()
                     } label: {
                         Image(systemName: "forward.fill")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(hasTrack ? Color.primary : Color.secondary.opacity(0.4))
-                            .frame(width: 34, height: 36)
+                            .frame(width: 28, height: 32)
                             .contentShape(Circle())
                     }
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.86))
@@ -109,15 +111,32 @@ struct MiniPlayerBar: View {
                 }
             }
         }
-        .padding(.horizontal, isInline ? 10 : 14)
-        .padding(.vertical, isInline ? 4 : 6)
+        .padding(.horizontal, isInline ? 10 : 12)
         .frame(maxWidth: .infinity)
+        .frame(height: isInline ? 40 : 52)
         .background {
             Capsule()
-                .fill(Color(.systemBackground).opacity(isInline ? 0.34 : 0.48))
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Capsule()
+                        .fill(
+                            isDark
+                                ? Color(red: 0.10, green: 0.10, blue: 0.12).opacity(0.90)
+                                : Color.white.opacity(0.92)
+                        )
+                }
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            isDark
+                                ? Color.white.opacity(0.16)
+                                : Color.black.opacity(0.08),
+                            lineWidth: 0.5
+                        )
+                }
         }
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
+        .clipShape(Capsule())
+        .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 12, y: 4)
         .contentShape(Capsule())
         .onTapGesture {
             guard hasTrack else { return }

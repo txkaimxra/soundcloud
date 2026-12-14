@@ -144,7 +144,8 @@ struct PlaylistDetailView: View {
                 Section {
                     ForEach(filteredTracks) { track in
                         TrackRowView(track: track, contextQueue: filteredTracks)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 2, trailing: 16))
+                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                            .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
                             .listRowBackground(theme.backgroundColor(in: systemScheme))
                     }
                 }
@@ -154,6 +155,7 @@ struct PlaylistDetailView: View {
         .scrollContentBackground(.hidden)
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .toolbar(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filterQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск в списке")
         .toolbar {

@@ -10,6 +10,7 @@ enum MainTab: Hashable {
 
 struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var systemScheme
 
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -29,10 +30,10 @@ struct MainTabView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            // Скрытый хост WKWebView для официального YouTube IFrame Player API (резервный плеер YT Official)
+            // Скрытый хост WKWebView (>= 220x220 по требованиям YouTube IFrame API) для резервного плеера YT Official
             YouTubeEmbedHostView()
-                .frame(width: 2, height: 2)
-                .opacity(0.01)
+                .frame(width: 220, height: 220)
+                .opacity(0.001)
                 .allowsHitTesting(false)
 
             TabView(selection: $selectedTab) {
@@ -40,24 +41,28 @@ struct MainTabView: View {
                     NavigationStack {
                         HomeView(onOpenSettings: { isSettingsPresented = true })
                     }
+                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
                 }
 
                 Tab("Поток", systemImage: "waveform", value: MainTab.stream) {
                     NavigationStack {
                         StreamView(onOpenSettings: { isSettingsPresented = true })
                     }
+                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
                 }
 
                 Tab("Медиатека", systemImage: "square.stack.fill", value: MainTab.library) {
                     NavigationStack {
                         LibraryView(onOpenSettings: { isSettingsPresented = true })
                     }
+                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
                 }
 
                 Tab(value: MainTab.search, role: .search) {
                     NavigationStack {
                         SearchView()
                     }
+                    .overlay(alignment: .bottom) { bottomTabReadabilityScrim }
                 } label: {
                     Label("Поиск", systemImage: "magnifyingglass")
                 }
@@ -69,6 +74,8 @@ struct MainTabView: View {
                         isFullPlayerPresented = true
                     }
                 )
+                .padding(.horizontal, 4)
+                .padding(.bottom, 2)
                 .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
             }
             .tint(theme.accentColor)
@@ -130,6 +137,24 @@ struct MainTabView: View {
             try? await api.bootstrapAllData()
             checkClipboardForSoundCloudLink()
         }
+    }
+
+    /// Плотный мягкий градиент у нижнего края экрана за мини-плеером и таббаром,
+    /// чтобы яркие обложки и списки никогда не просвечивали сквозь плавающую панель.
+    private var bottomTabReadabilityScrim: some View {
+        let base = theme.backgroundColor(in: systemScheme)
+        return LinearGradient(
+            stops: [
+                .init(color: base.opacity(0.0), location: 0.0),
+                .init(color: base.opacity(0.72), location: 0.42),
+                .init(color: base.opacity(0.95), location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: 118)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
     }
 
     // MARK: - Перехват ссылок soundcloud.com / on.soundcloud.com из буфера обмена
@@ -273,12 +298,12 @@ struct TrackRowView: View {
                         ArtworkImageView(
                             url: track.highResArtworkURL,
                             trackId: track.id,
-                            cornerRadius: 10
+                            cornerRadius: 8
                         )
                         .frame(width: 48, height: 48)
 
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(Color.black.opacity(0.40))
                                 .frame(width: 48, height: 48)
                             Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
@@ -289,7 +314,7 @@ struct TrackRowView: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(track.displayTitle)
                             .font(.system(size: 16, weight: isCurrent ? .semibold : .regular))
@@ -320,12 +345,12 @@ struct TrackRowView: View {
 
                         if let prefix = subtitlePrefix, !prefix.isEmpty {
                             Text("\(prefix) • \(track.artistName)")
-                                .font(.system(size: 13))
+                                .font(.system(size: 14, weight: .regular))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         } else {
                             Text(track.artistName)
-                                .font(.system(size: 13))
+                                .font(.system(size: 14, weight: .regular))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -341,9 +366,9 @@ struct TrackRowView: View {
                 }
 
                 Text(track.formattedDuration)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 14, weight: .regular))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
 
                 Menu {
                     trackMenuActions(isLiked: isLiked, isOffline: isOffline)

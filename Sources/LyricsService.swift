@@ -120,7 +120,7 @@ actor LyricsService {
             artist: cleaned.artist,
             title: cleaned.title,
             fullQuery: combinedQuery.isEmpty ? track.displayTitle : combinedQuery,
-            durationSeconds: track.durationSeconds
+            durationSeconds: track.realTrackDurationSeconds
         )
 
         if let result {

@@ -74,15 +74,17 @@ jobs:
           DEST_APP="Payload/SCMusic.app"
           PLIST="$DEST_APP/Info.plist"
 
-          # Гарантируем наличие плоских PNG иконок рядом с Assets.car для GBox / AltStore / SideStore
-          if [ ! -f "$DEST_APP/AppIcon60x60@2x.png" ]; then
-            cp "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-120.png" "$DEST_APP/AppIcon60x60@2x.png"
+          # Гарантируем наличие Assets.car и плоских RGB PNG иконок для GBox / AltStore / SideStore
+          if [ ! -f "$DEST_APP/Assets.car" ]; then
+            echo "Предупреждение: Assets.car не найден в бандле!"
           fi
-          if [ ! -f "$DEST_APP/AppIcon60x60@3x.png" ]; then
-            cp "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-180.png" "$DEST_APP/AppIcon60x60@3x.png"
-          fi
+          cp -f "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-120.png" "$DEST_APP/AppIcon60x60@2x.png"
+          cp -f "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-180.png" "$DEST_APP/AppIcon60x60@3x.png"
 
-          # Гарантируем CFBundleIconName и CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles
+          # Гарантируем CFBundleDisplayName, CFBundleIconName и CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SoundCloud+" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string SoundCloud+" "$PLIST"
+
           /usr/libexec/PlistBuddy -c "Set :CFBundleIconName AppIcon" "$PLIST" 2>/dev/null || \
             /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$PLIST"
 

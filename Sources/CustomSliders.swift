@@ -16,7 +16,9 @@ struct ElasticBarSlider: View {
     var externalExpanded: Bool = false
     var externalExpandedHeight: CGFloat = 10
     var externalOvershoot: CGFloat = 0
+    var animateValueChanges: Bool = false
     var onEditingChanged: ((Bool) -> Void)? = nil
+    var onCommit: ((Double) -> Void)? = nil
     var onEdgeBounce: ((Bool) -> Void)? = nil // false = левый край (0%), true = правый край (100%)
 
     @State private var isDragging: Bool = false
@@ -50,26 +52,32 @@ struct ElasticBarSlider: View {
             let effectiveWidth = width + overshootStretch
 
             ZStack(alignment: .leading) {
+                // Чистая цельная стеклянная капсула без белой круглой точки/ручки
                 Capsule()
                     .fill(trackColor)
                     .frame(width: effectiveWidth, height: currentBarHeight)
-
-                if normalizedFraction > 0.001 {
-                    Capsule()
-                        .fill(fillColor.opacity((isDragging || externalExpanded) ? 1.0 : 0.88))
-                        .frame(
-                            width: min(effectiveWidth, max(currentBarHeight * 0.45, effectiveWidth * normalizedFraction)),
-                            height: currentBarHeight
-                        )
-                }
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(fillColor.opacity((isDragging || externalExpanded) ? 1.0 : 0.88))
+                            .frame(
+                                width: min(effectiveWidth, max(0, effectiveWidth * normalizedFraction)),
+                                height: currentBarHeight
+                            )
+                    }
+                    .clipShape(Capsule())
             }
-            .clipShape(Capsule())
             .frame(width: width, height: 26, alignment: totalOvershoot < 0 ? .trailing : .leading)
             .offset(x: stretchOffset)
             .contentShape(Rectangle())
             .animation(.interactiveSpring(response: 0.25, dampingFraction: 0.72), value: isDragging)
             .animation(.interactiveSpring(response: 0.28, dampingFraction: 0.76), value: externalExpanded)
             .animation(.interactiveSpring(response: 0.28, dampingFraction: 0.74), value: totalOvershoot)
+            .animation(
+                animateValueChanges && !isDragging
+                    ? .interactiveSpring(response: 0.28, dampingFraction: 0.78)
+                    : nil,
+                value: normalizedFraction
+            )
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
@@ -113,12 +121,14 @@ struct ElasticBarSlider: View {
                     }
                     .onEnded { gesture in
                         let clampedFrac = min(1.0, max(0.0, Double(gesture.location.x / width)))
-                        value = range.lowerBound + clampedFrac * span
+                        let finalVal = range.lowerBound + clampedFrac * span
+                        value = finalVal
                         dragOvershoot = 0
                         hitMinEdge = false
                         hitMaxEdge = false
                         isDragging = false
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onCommit?(finalVal)
                         onEditingChanged?(false)
                     }
             )
@@ -238,6 +248,7 @@ struct SoundCloudWaveformScrubber: View {
     let bars: [CGFloat]
     @Binding var fraction: Double
     var onEditingChanged: ((Bool) -> Void)? = nil
+    var onCommit: ((Double) -> Void)? = nil
 
     @State private var isDragging: Bool = false
     @State private var dragIndex: Int? = nil
@@ -290,6 +301,7 @@ struct SoundCloudWaveformScrubber: View {
                         isDragging = false
                         dragIndex = nil
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onCommit?(frac)
                         onEditingChanged?(false)
                     }
             )
@@ -519,11 +531,13 @@ struct HiddenVolumeController: UIViewRepresentable {
     }
 }
 
-/// Чистая SwiftUI-полоса громкости Apple Music iOS 26 (без белой точки, плавная физика аппаратных кнопок и rubber-band на краях)
+/// Чистая SwiftUI-полоса громкости Apple Music iOS 26 (без белой точки, плавная пружинная физика аппаратных кнопок и rubber-band на краях)
 struct ElasticVolumeBar: View {
     @ObservedObject var volumeController: SystemVolumeController
     @Binding var minSpeakerBounce: Int
     @Binding var maxSpeakerBounce: Int
+
+    @State private var displayVolume: Double = Double(AVAudioSession.sharedInstance().outputVolume)
 
     var body: some View {
         let isHighlighted = volumeController.isUserDragging || volumeController.isHardwareAdjusting
@@ -538,8 +552,11 @@ struct ElasticVolumeBar: View {
 
             ElasticBarSlider(
                 value: Binding(
-                    get: { Double(volumeController.animatedVolume) },
-                    set: { volumeController.setSystemVolume(Float($0)) }
+                    get: { displayVolume },
+                    set: { newVal in
+                        displayVolume = newVal
+                        volumeController.setSystemVolume(Float(newVal))
+                    }
                 ),
                 range: 0...1,
                 fillColor: .white,
@@ -549,6 +566,7 @@ struct ElasticVolumeBar: View {
                 externalExpanded: volumeController.isHardwareAdjusting,
                 externalExpandedHeight: 10.5,
                 externalOvershoot: volumeController.hardwareEdgeOvershoot,
+                animateValueChanges: !volumeController.isUserDragging,
                 onEditingChanged: { dragging in
                     volumeController.isUserDragging = dragging
                 },
@@ -556,7 +574,6 @@ struct ElasticVolumeBar: View {
                     if isMax { maxSpeakerBounce += 1 } else { minSpeakerBounce += 1 }
                 }
             )
-            .animation(.interactiveSpring(response: 0.30, dampingFraction: 0.78), value: volumeController.animatedVolume)
 
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 12, weight: .semibold))
@@ -564,6 +581,15 @@ struct ElasticVolumeBar: View {
                 .symbolEffect(.bounce, value: maxSpeakerBounce)
                 .scaleEffect(isHighlighted ? 1.10 : 1.0)
                 .animation(.interactiveSpring(response: 0.28, dampingFraction: 0.76), value: isHighlighted)
+        }
+        .onAppear {
+            displayVolume = Double(volumeController.animatedVolume)
+        }
+        .onChange(of: volumeController.animatedVolume) { _, newVolume in
+            guard !volumeController.isUserDragging else { return }
+            withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.78)) {
+                displayVolume = Double(newVolume)
+            }
         }
         .onChange(of: volumeController.hardwareEdgeBounceTick) { _, _ in
             if volumeController.hardwareEdgeOvershoot < 0 {

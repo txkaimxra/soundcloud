@@ -23,6 +23,7 @@ struct SearchView: View {
     @State private var searchError: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var recentQueries: [String] = UserDefaults.standard.stringArray(forKey: "sc.search.history") ?? []
+    @FocusState private var isSearchFieldFocused: Bool
 
     private let historyKey = "sc.search.history"
     private let maxHistoryCount = 10
@@ -35,29 +36,83 @@ struct SearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                // Шапка «Поиск» 34pt .bold без пустого зазора сверху + стеклянная строка-капсула
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("Поиск")
+                            .font(.system(size: 34, weight: .bold, design: .default))
+                            .tracking(-0.4)
+                            .foregroundStyle(.primary)
+
+                        Spacer()
+
+                        if isSearchFieldFocused || !query.isEmpty {
+                            Button("Отмена") {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                    query = ""
+                                    isSearchFieldFocused = false
+                                }
+                            }
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(theme.accentColor)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .interactiveGlassCapsule()
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary)
+
+                        TextField("Треки, артисты, плейлисты", text: $query)
+                            .font(.system(size: 16, weight: .regular))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.search)
+                            .focused($isSearchFieldFocused)
+                            .onSubmit {
+                                recordSearchHistory(query)
+                                triggerDebouncedSearch(for: query, immediate: true)
+                            }
+
+                        if !query.isEmpty {
+                            Button {
+                                query = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .background(
+                        Capsule().fill(theme.cardBackground(in: systemScheme))
+                    )
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     if !recentQueries.isEmpty {
                         recentSearchHistorySection
-                            .padding(.top, 4)
                     }
                     genresBrowseGrid
-                        .padding(.horizontal, 20)
-                        .padding(.top, recentQueries.isEmpty ? 6 : 2)
+                        .padding(.horizontal, 16)
                 } else {
                     liveSearchResultsSection
-                        .padding(.top, 6)
                 }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationTitle("Поиск")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .searchable(text: $query, prompt: "Треки, артисты, плейлисты")
-        .onSubmit(of: .search) {
-            recordSearchHistory(query)
-            triggerDebouncedSearch(for: query, immediate: true)
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .onChange(of: query) { _, newValue in
             triggerDebouncedSearch(for: newValue)
         }
@@ -87,7 +142,7 @@ struct SearchView: View {
                 .foregroundStyle(theme.accentColor)
                 .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.94))
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
 
             VStack(spacing: 0) {
                 ForEach(Array(recentQueries.enumerated()), id: \.element) { idx, item in
@@ -127,10 +182,10 @@ struct SearchView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 16)
 
                     if idx < recentQueries.count - 1 {
-                        Divider().padding(.leading, 56)
+                        Divider().padding(.leading, 52)
                     }
                 }
             }
@@ -233,13 +288,13 @@ struct SearchView: View {
                         .scaleEffect(0.85)
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
 
             if let searchError {
                 Text(searchError)
                     .font(.system(size: 14))
                     .foregroundStyle(.red)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 8)
             }
 
@@ -251,9 +306,9 @@ struct SearchView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(foundTracks.enumerated()), id: \.element.id) { idx, track in
                             TrackRowView(track: track, contextQueue: foundTracks)
-                                .padding(.horizontal, 20)
+                                .padding(.horizontal, 16)
                             if idx < foundTracks.count - 1 {
-                                Divider().padding(.leading, 80)
+                                Divider().padding(.leading, 76)
                             }
                         }
                     }

@@ -11,50 +11,58 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 26) {
+                // Шапка «Главная» на одной оси с аватаром профиля (36pt), без пустого зазора сверху
+                HStack(alignment: .center, spacing: 12) {
+                    Text("Главная")
+                        .font(.system(size: 34, weight: .bold, design: .default))
+                        .tracking(-0.4)
+                        .foregroundStyle(.primary)
+
+                    Spacer()
+
+                    Button(action: onOpenSettings) {
+                        if let user = api.currentUser {
+                            ArtistAvatarView(
+                                url: user.highResAvatarURL,
+                                name: user.displayName,
+                                size: 36
+                            )
+                        } else {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.system(size: 26))
+                                .foregroundStyle(theme.accentColor)
+                                .frame(width: 36, height: 36)
+                        }
+                    }
+                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
+                    .accessibilityLabel("Открыть настройки и профиль")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
                 // Подсказка входа, если OAuth-токен ещё не добавлен
                 if !api.isAuthenticated {
                     onboardingBanner
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, 16)
                 }
 
                 // Крупная карточка быстрого запуска «Любимые треки» (скругление 20pt)
                 favoritesQuickLaunchCard
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 16)
 
                 // Горизонтальная карусель «Недавние плейлисты» (обложки 14pt)
                 if !api.playlists.isEmpty {
                     recentPlaylistsSection
                 }
 
-                // Чистый список «Похожие треки» в стиле Apple Music (без громоздкой серой рамки)
+                // Чистый список «Похожие треки» в стиле Apple Music
                 recommendationsSection
             }
-            .padding(.top, 6)
         }
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationTitle("Главная")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: onOpenSettings) {
-                    if let user = api.currentUser {
-                        ArtistAvatarView(
-                            url: user.highResAvatarURL,
-                            name: user.displayName,
-                            size: 32
-                        )
-                    } else {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(theme.accentColor)
-                    }
-                }
-                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
-                .accessibilityLabel("Открыть настройки и профиль")
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             try? await api.bootstrapAllData()
         }
@@ -205,15 +213,15 @@ struct HomeView: View {
             Text("Недавние плейлисты")
                 .font(.system(size: 22, weight: .bold))
                 .tracking(-0.2)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                HStack(alignment: .top, spacing: 14) {
                     ForEach(api.playlists.prefix(12)) { playlist in
                         NavigationLink {
                             PlaylistDetailView(mode: .playlist(playlist))
                         } label: {
-                            VStack(alignment: .leading, spacing: 7) {
+                            VStack(alignment: .leading, spacing: 6) {
                                 ArtworkImageView(
                                     url: playlist.highResArtworkURL,
                                     cornerRadius: 14,
@@ -221,27 +229,31 @@ struct HomeView: View {
                                 )
                                 .frame(width: 156, height: 156)
 
-                                Text(playlist.displayTitle)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(playlist.displayTitle)
+                                        .font(.system(size: 15, weight: .regular))
+                                        .lineSpacing(1)
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(2)
 
-                                Text("\(playlist.authorName) • \(TimeFormatter.russianTrackCount(playlist.resolvedTrackCount))")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    Text(playlist.authorName)
+                                        .font(.system(size: 15, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
-                            .frame(width: 156)
+                            .frame(width: 156, alignment: .leading)
                         }
                         .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
             }
         }
     }
 
-    // MARK: - Чистый список «Похожие треки» в стиле Apple Music (Divider padding 68pt, без серой рамки)
+    // MARK: - Чистый список «Похожие треки» в стиле Apple Music (Divider padding 76pt, без серой рамки)
 
     private var recommendationsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -265,7 +277,7 @@ struct HomeView: View {
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.94))
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
 
             if api.isLoadingLibrary && api.recommendedTracks.isEmpty {
                 HStack {
@@ -289,11 +301,11 @@ struct HomeView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(api.recommendedTracks.enumerated()), id: \.element.id) { index, track in
                         TrackRowView(track: track, contextQueue: api.recommendedTracks)
-                            .padding(.horizontal, 20)
+                            .padding(.horizontal, 16)
 
                         if index < api.recommendedTracks.count - 1 {
                             Divider()
-                                .padding(.leading, 80) // 20pt отступ + 48pt обложка + 12pt интервал
+                                .padding(.leading, 76) // 16pt отступ + 48pt обложка + 12pt интервал
                         }
                     }
                 }
