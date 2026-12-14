@@ -13,12 +13,25 @@ on:
 
 jobs:
   build-ipa:
-    name: Сборка SCMusic.ipa (macOS + XcodeGen)
+    name: Сборка SCMusic.ipa (macOS + Xcode 26 + XcodeGen)
     runs-on: macos-15
 
     steps:
       - name: Клонирование репозитория
         uses: actions/checkout@v4
+
+      - name: Выбор Xcode 26 SDK (Liquid Glass iOS 26)
+        run: |
+          XCODE_PATH=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$XCODE_PATH" ]; then
+            echo "Предупреждение: Xcode 26 не найден в /Applications, используем текущий:"
+            ls -d /Applications/Xcode*.app || true
+          else
+            echo "Переключаемся на $XCODE_PATH"
+            sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos || true
 
       - name: Установка XcodeGen
         run: |

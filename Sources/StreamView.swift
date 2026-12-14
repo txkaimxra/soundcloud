@@ -34,61 +34,42 @@ struct StreamView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // Крупный заголовок «Поток»
-                HStack {
-                    Text("Поток")
-                        .font(.system(size: 34, weight: .bold))
-                        .tracking(-0.4)
-
-                    Spacer()
-
-                    if api.isAuthenticated {
-                        Button {
-                            Task { try? await api.fetchStream() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(theme.accentColor)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(theme.cardBackground(in: systemScheme)))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-
+            VStack(alignment: .leading, spacing: 16) {
                 if !api.isAuthenticated {
                     unauthenticatedStreamState
                         .padding(.horizontal, 20)
-                        .padding(.top, 24)
+                        .padding(.top, 20)
                 } else {
-                    // Переключатель фильтров потока
+                    // Стеклянные фильтры потока с пружинным AppleMusicButtonStyle
                     HStack(spacing: 8) {
                         ForEach(StreamFilterMode.allCases) { mode in
                             let selected = (filterMode == mode)
                             Button {
-                                UISelectionFeedbackGenerator().selectionChanged()
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                                     filterMode = mode
                                 }
                             } label: {
                                 Text(mode.rawValue)
                                     .font(.system(size: 14, weight: .semibold))
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .foregroundStyle(selected ? Color.white : Color.primary)
                                     .padding(.horizontal, 16)
                                     .frame(height: 34)
-                                    .background(
-                                        Capsule().fill(selected ? theme.accentColor : theme.cardBackground(in: systemScheme))
-                                    )
+                                    .background {
+                                        if selected {
+                                            Capsule().fill(theme.accentColor)
+                                        }
+                                    }
+                                    .interactiveGlassCapsule(tint: selected ? theme.accentColor : nil)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
                         }
 
                         Spacer()
                     }
                     .padding(.horizontal, 20)
+                    .padding(.top, 4)
 
                     if api.isLoadingStream && api.streamItems.isEmpty {
                         VStack(spacing: 12) {
@@ -115,20 +96,38 @@ struct StreamView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 48)
                     } else {
-                        LazyVStack(spacing: 14) {
-                            ForEach(filteredItems) { item in
-                                streamCard(for: item)
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
+                                streamRow(for: item)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 10)
+
+                                if index < filteredItems.count - 1 {
+                                    Divider()
+                                        .padding(.leading, 20)
+                                }
                             }
                         }
-                        .padding(.horizontal, 20)
                     }
                 }
-
-                FloatingBarsBottomSpacer()
             }
         }
+        .contentMargins(.bottom, 20, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationBarHidden(true)
+        .navigationTitle("Поток")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            if api.isAuthenticated {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { _ = try? await api.fetchStream() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
+                }
+            }
+        }
         .refreshable {
             if api.isAuthenticated {
                 _ = try? await api.fetchStream()
@@ -158,7 +157,7 @@ struct StreamView: View {
                     .frame(height: 44)
                     .background(Capsule().fill(theme.accentColor))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AppleMusicButtonStyle())
             .padding(.top, 4)
         }
         .padding(24)
@@ -170,41 +169,49 @@ struct StreamView: View {
     }
 
     @ViewBuilder
-    private func streamCard(for item: SCStreamItem) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Шапка автора / репоста
-            HStack(spacing: 8) {
-                ArtworkImageView(
-                    url: item.actor?.highResAvatarURL,
-                    cornerRadius: 12,
-                    placeholderIcon: "person.fill"
-                )
-                .frame(width: 24, height: 24)
-                .clipShape(Circle())
+    private func streamRow(for item: SCStreamItem) -> some View {
+        let actorName = item.actor?.username ?? "Артист"
 
-                Text(item.actor?.username ?? "Артист")
+        VStack(alignment: .leading, spacing: 8) {
+            // Шапка артиста / репоста: аккуратный аватар с градиентом и однострочный бейдж
+            HStack(spacing: 8) {
+                ArtistAvatarView(
+                    url: item.actor?.highResAvatarURL,
+                    name: actorName,
+                    size: 26
+                )
+
+                Text(actorName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                Label(item.badgeText, systemImage: item.isRepost ? "arrow.2.squarepath" : "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(item.isRepost ? Color.secondary : theme.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule().fill(
-                            item.isRepost
-                                ? Color.secondary.opacity(0.14)
-                                : theme.accentColor.opacity(0.14)
-                        )
+                HStack(spacing: 3) {
+                    Image(systemName: item.isRepost ? "arrow.2.squarepath" : "sparkles")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(item.badgeText)
+                        .font(.caption2.weight(.semibold))
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(item.isRepost ? Color.secondary : theme.accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule().fill(
+                        item.isRepost
+                            ? Color.secondary.opacity(0.14)
+                            : theme.accentColor.opacity(0.14)
                     )
+                )
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if !item.relativeDateText.isEmpty {
                     Text(item.relativeDateText)
-                        .font(.system(size: 12))
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(.secondary)
                 }
             }
@@ -218,7 +225,7 @@ struct StreamView: View {
                     HStack(spacing: 12) {
                         ArtworkImageView(
                             url: playlist.highResArtworkURL,
-                            cornerRadius: 10,
+                            cornerRadius: 12,
                             placeholderIcon: "music.note.list"
                         )
                         .frame(width: 56, height: 56)
@@ -237,17 +244,13 @@ struct StreamView: View {
                         Spacer()
 
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.tertiary)
                     }
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(theme.cardBackground(in: systemScheme))
-        )
     }
 }

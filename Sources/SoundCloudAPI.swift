@@ -625,26 +625,30 @@ final class SoundCloudAPI: ObservableObject {
             let qual = (t.quality ?? "").lowercased()
 
             switch quality {
-            case .highGoPlus:
-                // 1. Go+ High Quality AAC 256 кбит/с
+            case .high256AAC:
+                // Максимальное качество: Go+ 256 AAC -> Progressive MP3 -> AAC 160 -> SQ -> ABR -> 96
                 if qual == "hq" || preset.contains("256") { return 100 }
-                // 2. Progressive MP3 (прямой файл)
                 if proto == "progressive" { return 90 }
-                // 3. HLS AAC 160 кбит/с (современный стандарт SoundCloud SQ)
                 if preset.contains("aac_160") { return 85 }
-                // 4. HLS MP3 / Opus SQ
                 if qual == "sq" && !preset.contains("abr") { return 75 }
-                // 5. Адаптивный HLS abr_sq
                 if preset.contains("abr") { return 65 }
-                // 6. AAC 96 кбит/с
                 return 50
-            case .standard:
-                if proto == "progressive" { return 95 }
-                if preset.contains("aac_160") { return 90 }
+            case .auto:
+                // Баланс: AAC 256 Go+ -> AAC 160 -> Progressive MP3 -> SQ -> ABR -> 96
+                if qual == "hq" || preset.contains("256") { return 98 }
+                if preset.contains("aac_160") { return 92 }
+                if proto == "progressive" { return 88 }
                 if qual == "sq" && !preset.contains("abr") { return 80 }
-                if preset.contains("aac_96") { return 75 }
-                if qual == "hq" { return 70 }
-                return 60
+                if preset.contains("abr") { return 72 }
+                return 55
+            case .economy64Opus:
+                // Экономия трафика: 64 Opus -> AAC 96 / LQ -> ABR -> SQ -> Progressive
+                if preset.contains("opus") { return 100 }
+                if preset.contains("aac_96") || qual == "lq" { return 92 }
+                if preset.contains("abr") { return 80 }
+                if preset.contains("aac_160") { return 70 }
+                if proto == "progressive" { return 60 }
+                return 50
             }
         }
 

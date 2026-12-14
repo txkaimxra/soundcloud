@@ -5,15 +5,17 @@ struct ExtractedPalette: Equatable {
     let primary: Color
     let secondary: Color
     let accent: Color
+    let deep: Color
 
     static let fallback = ExtractedPalette(
-        primary: Color(hex: 0x1E2A4A),
-        secondary: Color(hex: 0x11131F),
-        accent: Color(hex: 0x3A5894)
+        primary: Color(hex: 0x263A66),
+        secondary: Color(hex: 0x161B2E),
+        accent: Color(hex: 0x4A6EB5),
+        deep: Color(hex: 0x0B0D18)
     )
 }
 
-/// Извлекает доминирующие цвета из UIImage обложки трека для динамического размытого фона Now Playing.
+/// Извлекает 4 доминирующих цвета из UIImage обложки трека для живого анимированного MeshGradient / Blur фона Now Playing.
 enum ColorExtractor {
     private static let cacheLock = NSLock()
     private static var paletteCache: [String: ExtractedPalette] = [:]
@@ -34,7 +36,7 @@ enum ColorExtractor {
             return .fallback
         }
 
-        let side = 20
+        let side = 24
         let bytesPerPixel = 4
         let bytesPerRow = side * bytesPerPixel
         var rawBytes = [UInt8](repeating: 0, count: side * side * bytesPerPixel)
@@ -62,7 +64,6 @@ enum ColorExtractor {
             var weightSum: Double = 0
         }
 
-        // Квантование по 12 секторам оттенка + 1 нейтральный бакет
         var buckets = [Bucket](repeating: Bucket(), count: 13)
 
         for idx in stride(from: 0, to: rawBytes.count, by: 4) {
@@ -78,8 +79,7 @@ enum ColorExtractor {
             var bri: CGFloat = 0
             UIColor(red: r, green: g, blue: b, alpha: 1.0).getHue(&hue, saturation: &sat, brightness: &bri, alpha: nil)
 
-            // Слегка повышаем вес насыщенных и средне-ярких оттенков, как в Apple Music
-            let vibrancyWeight = 0.35 + Double(sat) * 1.4 + (1.0 - abs(Double(bri) - 0.55)) * 0.5
+            let vibrancyWeight = 0.35 + Double(sat) * 1.55 + (1.0 - abs(Double(bri) - 0.55)) * 0.55
             let bucketIndex: Int
             if sat < 0.12 || bri < 0.08 {
                 bucketIndex = 12
@@ -97,7 +97,12 @@ enum ColorExtractor {
             .filter { $0.weightSum > 0.01 }
             .sorted { $0.weightSum > $1.weightSum }
 
-        func makeAdjustedColor(from bucket: Bucket, targetBrightness: ClosedRange<CGFloat>, minSaturation: CGFloat) -> Color {
+        func makeAdjustedColor(
+            from bucket: Bucket,
+            targetBrightness: ClosedRange<CGFloat>,
+            minSaturation: CGFloat,
+            hueShift: CGFloat = 0
+        ) -> Color {
             let r = CGFloat(bucket.rSum / bucket.weightSum)
             let g = CGFloat(bucket.gSum / bucket.weightSum)
             let b = CGFloat(bucket.bSum / bucket.weightSum)
@@ -107,9 +112,11 @@ enum ColorExtractor {
             var v: CGFloat = 0
             UIColor(red: r, green: g, blue: b, alpha: 1.0).getHue(&h, saturation: &s, brightness: &v, alpha: nil)
 
-            let adjustedS = s < 0.08 ? s : max(minSaturation, min(0.92, s * 1.15))
+            let adjustedH = (h + hueShift).truncatingRemainder(dividingBy: 1.0)
+            let positiveH = adjustedH < 0 ? adjustedH + 1.0 : adjustedH
+            let adjustedS = s < 0.08 ? s : max(minSaturation, min(0.94, s * 1.18))
             let adjustedV = min(targetBrightness.upperBound, max(targetBrightness.lowerBound, v))
-            return Color(UIColor(hue: h, saturation: adjustedS, brightness: adjustedV, alpha: 1.0))
+            return Color(UIColor(hue: positiveH, saturation: adjustedS, brightness: adjustedV, alpha: 1.0))
         }
 
         let palette: ExtractedPalette
@@ -121,9 +128,10 @@ enum ColorExtractor {
             let b2 = sorted.count > 2 ? sorted[2] : b1
 
             palette = ExtractedPalette(
-                primary: makeAdjustedColor(from: b0, targetBrightness: 0.32...0.68, minSaturation: 0.38),
-                secondary: makeAdjustedColor(from: b1, targetBrightness: 0.16...0.42, minSaturation: 0.30),
-                accent: makeAdjustedColor(from: b2, targetBrightness: 0.38...0.74, minSaturation: 0.42)
+                primary: makeAdjustedColor(from: b0, targetBrightness: 0.36...0.72, minSaturation: 0.42),
+                secondary: makeAdjustedColor(from: b1, targetBrightness: 0.20...0.48, minSaturation: 0.34, hueShift: sorted.count == 1 ? 0.06 : 0),
+                accent: makeAdjustedColor(from: b2, targetBrightness: 0.42...0.76, minSaturation: 0.46, hueShift: sorted.count < 3 ? -0.06 : 0),
+                deep: makeAdjustedColor(from: b0, targetBrightness: 0.10...0.22, minSaturation: 0.35)
             )
         }
 

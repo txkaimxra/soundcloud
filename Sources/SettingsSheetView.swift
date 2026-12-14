@@ -64,13 +64,11 @@ struct SettingsSheetView: View {
         Section {
             if let user = api.currentUser {
                 HStack(spacing: 14) {
-                    ArtworkImageView(
+                    ArtistAvatarView(
                         url: user.highResAvatarURL,
-                        cornerRadius: 26,
-                        placeholderIcon: "person.fill"
+                        name: user.displayName,
+                        size: 52
                     )
-                    .frame(width: 52, height: 52)
-                    .clipShape(Circle())
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(user.displayName)
@@ -82,6 +80,8 @@ struct SettingsSheetView: View {
                                 .foregroundStyle(.secondary)
                             Text(user.subscriptionDisplayTitle)
                                 .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize()
                                 .foregroundStyle(user.isGoPlusSubscriber ? Color.white : theme.accentColor)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
@@ -234,7 +234,7 @@ struct SettingsSheetView: View {
         }
     }
 
-    // MARK: - 3. Оформление (Тема + Акцентный цвет)
+    // MARK: - 3. Оформление (Тема + Акцентный цвет без переносов)
 
     private var appearanceSection: some View {
         Section("Оформление") {
@@ -244,37 +244,50 @@ struct SettingsSheetView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text("Акцентный цвет")
                     .font(.system(size: 15))
 
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     ForEach(AppAccentColor.allCases) { item in
                         let isSelected = (theme.accentChoice == item)
                         Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            theme.accentChoice = item
-                        } label: {
-                            HStack(spacing: 7) {
-                                Circle()
-                                    .fill(item.color)
-                                    .frame(width: 16, height: 16)
-                                Text(item.title)
-                                    .font(.system(size: 13, weight: isSelected ? .bold : .medium))
-                                    .foregroundStyle(isSelected ? item.color : Color.primary)
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                                theme.accentChoice = item
                             }
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
+                        } label: {
+                            VStack(spacing: 7) {
+                                ZStack {
+                                    Circle()
+                                        .fill(item.color)
+                                        .frame(width: 32, height: 32)
+                                        .overlay {
+                                            if isSelected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 13, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                            }
+                                        }
+
+                                    if isSelected {
+                                        Circle()
+                                            .strokeBorder(item.color.opacity(0.45), lineWidth: 2.5)
+                                            .frame(width: 40, height: 40)
+                                    }
+                                }
+                                .frame(height: 40)
+
+                                Text(item.title)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? item.color : Color.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                             .frame(maxWidth: .infinity)
-                            .background(
-                                Capsule()
-                                    .fill(isSelected ? item.color.opacity(0.15) : Color.secondary.opacity(0.12))
-                                    .overlay(
-                                        Capsule().strokeBorder(isSelected ? item.color : Color.clear, lineWidth: 1)
-                                    )
-                            )
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
                     }
                 }
             }
@@ -282,13 +295,15 @@ struct SettingsSheetView: View {
         }
     }
 
-    // MARK: - 4. Звук и Память
+    // MARK: - 4. Звук и Память (короткие необрезаемые подписи качества)
 
     private var audioAndStorageSection: some View {
         Section("Звук и Память") {
             Picker("Качество потока", selection: $theme.qualityPreference) {
                 ForEach(AudioQualityPreference.allCases) { pref in
-                    Text(pref.title).tag(pref)
+                    Text(pref.title)
+                        .lineLimit(1)
+                        .tag(pref)
                 }
             }
 

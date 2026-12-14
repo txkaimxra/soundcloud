@@ -11,75 +11,52 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                // Верхняя шапка «Главная» + круглый аватар профиля
-                headerRow
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-
+            VStack(alignment: .leading, spacing: 28) {
                 // Подсказка входа, если OAuth-токен ещё не добавлен
                 if !api.isAuthenticated {
                     onboardingBanner
                         .padding(.horizontal, 20)
                 }
 
-                // Баннер быстрого запуска «Любимые треки» (или офлайн-медиатеки)
+                // Крупная карточка быстрого запуска «Любимые треки» (скругление 20pt)
                 favoritesQuickLaunchCard
                     .padding(.horizontal, 20)
 
-                // Горизонтальная карусель «Недавние плейлисты»
+                // Горизонтальная карусель «Недавние плейлисты» (обложки 14pt)
                 if !api.playlists.isEmpty {
                     recentPlaylistsSection
                 }
 
-                // Секция «Похожие треки» / «Подобрано для вас»
+                // Чистый список «Похожие треки» в стиле Apple Music (без громоздкой серой рамки)
                 recommendationsSection
-                    .padding(.horizontal, 20)
-
-                FloatingBarsBottomSpacer()
             }
+            .padding(.top, 6)
         }
+        .contentMargins(.bottom, 20, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationBarHidden(true)
-        .refreshable {
-            try? await api.bootstrapAllData()
-        }
-    }
-
-    // MARK: - Заголовок с круглым аватаром профиля
-
-    private var headerRow: some View {
-        HStack(alignment: .center) {
-            Text("Главная")
-                .font(.system(size: 34, weight: .bold))
-                .tracking(-0.4)
-                .foregroundStyle(.primary)
-
-            Spacer()
-
-            Button(action: onOpenSettings) {
-                if let avatarURL = api.currentUser?.highResAvatarURL {
-                    ArtworkImageView(
-                        url: avatarURL,
-                        cornerRadius: 18,
-                        placeholderIcon: "person.fill"
-                    )
-                    .frame(width: 36, height: 36)
-                    .clipShape(Circle())
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                } else {
-                    ZStack {
-                        Circle()
-                            .fill(theme.cardBackground(in: systemScheme))
-                            .frame(width: 36, height: 36)
+        .navigationTitle("Главная")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: onOpenSettings) {
+                    if let user = api.currentUser {
+                        ArtistAvatarView(
+                            url: user.highResAvatarURL,
+                            name: user.displayName,
+                            size: 32
+                        )
+                    } else {
                         Image(systemName: "person.crop.circle.fill")
                             .font(.system(size: 24))
                             .foregroundStyle(theme.accentColor)
                     }
                 }
+                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel("Открыть настройки и профиль")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Открыть настройки и профиль")
+        }
+        .refreshable {
+            try? await api.bootstrapAllData()
         }
     }
 
@@ -90,10 +67,10 @@ struct HomeView: View {
             HStack(spacing: 14) {
                 ZStack {
                     Circle()
-                        .fill(theme.accentColor.opacity(0.15))
+                        .fill(theme.accentColor.opacity(0.16))
                         .frame(width: 44, height: 44)
                     Image(systemName: "key.radiowaves.forward.fill")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(theme.accentColor)
                 }
 
@@ -110,16 +87,16 @@ struct HomeView: View {
                 Spacer(minLength: 4)
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
             }
             .padding(16)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(theme.cardBackground(in: systemScheme))
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.97))
     }
 
     // MARK: - Карточка быстрого запуска «Любимых треков»
@@ -132,16 +109,16 @@ struct HomeView: View {
             ? "Ваши лайки из SoundCloud появятся здесь после входа"
             : "\(TimeFormatter.russianTrackCount(sourceTracks.count)) • Мгновенный микс"
 
-        return NavigationLink {
-            PlaylistDetailView(mode: isUsingOfflineFallback ? .offline : .liked)
-        } label: {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 16) {
+            NavigationLink {
+                PlaylistDetailView(mode: isUsingOfflineFallback ? .offline : .liked)
+            } label: {
+                HStack(alignment: .center, spacing: 14) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(
                                 LinearGradient(
-                                    colors: [theme.accentColor, theme.accentColor.opacity(0.60)],
+                                    colors: [theme.accentColor, theme.accentColor.opacity(0.62)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )
@@ -152,7 +129,7 @@ struct HomeView: View {
                             .font(.system(size: 30, weight: .bold))
                             .foregroundStyle(.white)
                     }
-                    .shadow(color: theme.accentColor.opacity(0.32), radius: 10, x: 0, y: 5)
+                    .shadow(color: theme.accentColor.opacity(0.28), radius: 10, x: 0, y: 5)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("БЫСТРЫЙ ЗАПУСК")
@@ -171,55 +148,54 @@ struct HomeView: View {
                     }
 
                     Spacer()
-                }
 
-                HStack(spacing: 10) {
-                    Button {
-                        guard let first = sourceTracks.first else {
-                            onOpenSettings()
-                            return
-                        }
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        player.playTrack(first, in: sourceTracks, startShuffled: false)
-                    } label: {
-                        Label("Слушать", systemImage: "play.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 42)
-                            .background(Capsule().fill(theme.accentColor))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        guard !sourceTracks.isEmpty else {
-                            onOpenSettings()
-                            return
-                        }
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        player.playShuffled(tracks: sourceTracks)
-                    } label: {
-                        Label("Перемешать", systemImage: "shuffle")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(theme.accentColor)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 42)
-                            .background(Capsule().fill(theme.accentColor.opacity(0.14)))
-                    }
-                    .buttonStyle(.plain)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
+                .contentShape(Rectangle())
             }
-            .padding(18)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(theme.cardBackground(in: systemScheme))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-                    )
-            )
+            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
+
+            HStack(spacing: 10) {
+                Button {
+                    guard let first = sourceTracks.first else {
+                        onOpenSettings()
+                        return
+                    }
+                    player.playTrack(first, in: sourceTracks, startShuffled: false)
+                } label: {
+                    Label("Слушать", systemImage: "play.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Capsule().fill(theme.accentColor))
+                }
+                .buttonStyle(AppleMusicButtonStyle())
+
+                Button {
+                    guard !sourceTracks.isEmpty else {
+                        onOpenSettings()
+                        return
+                    }
+                    player.playShuffled(tracks: sourceTracks)
+                } label: {
+                    Label("Перемешать", systemImage: "shuffle")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.accentColor)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .interactiveGlassCapsule()
+                }
+                .buttonStyle(AppleMusicButtonStyle())
+            }
         }
-        .buttonStyle(.plain)
+        .padding(18)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(theme.cardBackground(in: systemScheme))
+        )
     }
 
     // MARK: - Карусель «Недавние плейлисты»
@@ -243,7 +219,7 @@ struct HomeView: View {
                                     cornerRadius: 14,
                                     placeholderIcon: "music.note.list"
                                 )
-                                .frame(width: 154, height: 154)
+                                .frame(width: 156, height: 156)
 
                                 Text(playlist.displayTitle)
                                     .font(.system(size: 15, weight: .semibold))
@@ -255,9 +231,9 @@ struct HomeView: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            .frame(width: 154)
+                            .frame(width: 156)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
                     }
                 }
                 .padding(.horizontal, 20)
@@ -265,11 +241,11 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Подборка «Похожие треки»
+    // MARK: - Чистый список «Похожие треки» в стиле Apple Music (Divider padding 68pt, без серой рамки)
 
     private var recommendationsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
                 Text(api.isAuthenticated ? "Похожие треки" : "Популярное сейчас")
                     .font(.system(size: 22, weight: .bold))
                     .tracking(-0.2)
@@ -283,18 +259,19 @@ struct HomeView: View {
                         }
                     } label: {
                         Text("Слушать все")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(theme.accentColor)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.94))
                 }
             }
+            .padding(.horizontal, 20)
 
             if api.isLoadingLibrary && api.recommendedTracks.isEmpty {
                 HStack {
                     Spacer()
                     ProgressView("Загружаем подборку…")
-                        .padding(.vertical, 28)
+                        .padding(.vertical, 32)
                     Spacer()
                 }
             } else if api.recommendedTracks.isEmpty {
@@ -307,20 +284,19 @@ struct HomeView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
+                .padding(.vertical, 32)
             } else {
-                VStack(spacing: 4) {
-                    ForEach(api.recommendedTracks) { track in
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(api.recommendedTracks.enumerated()), id: \.element.id) { index, track in
                         TrackRowView(track: track, contextQueue: api.recommendedTracks)
-                        Divider().opacity(0.4)
+                            .padding(.horizontal, 20)
+
+                        if index < api.recommendedTracks.count - 1 {
+                            Divider()
+                                .padding(.leading, 80) // 20pt отступ + 48pt обложка + 12pt интервал
+                        }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(theme.cardBackground(in: systemScheme))
-                )
             }
         }
     }

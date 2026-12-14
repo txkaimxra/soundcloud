@@ -414,3 +414,91 @@ struct ArtworkImageView: View {
         }
     }
 }
+
+/// Аватар артиста или пользователя с аккуратным цветным градиентом и инициалами / SF Symbol,
+/// если у профиля нет аватарки или SoundCloud вернул default_avatar.
+struct ArtistAvatarView: View {
+    let url: URL?
+    let name: String
+    var size: CGFloat = 36
+
+    @State private var loadedImage: UIImage?
+
+    private var isDefaultSoundCloudPlaceholder: Bool {
+        guard let raw = url?.absoluteString.lowercased(), !raw.isEmpty else { return true }
+        return raw.contains("default_avatar")
+    }
+
+    private var gradientPair: [Color] {
+        let palettes: [[Color]] = [
+            [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
+            [Color(hex: 0xFA243C), Color(hex: 0xFF6B8B)],
+            [Color(hex: 0xFF9500), Color(hex: 0xFF3B30)],
+            [Color(hex: 0x34C759), Color(hex: 0x00C7BE)],
+            [Color(hex: 0xAF52DE), Color(hex: 0x5E5CE6)],
+            [Color(hex: 0x32ADE6), Color(hex: 0x007AFF)]
+        ]
+        let hash = abs(name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) })
+        return palettes[hash % palettes.count]
+    }
+
+    private var initials: String {
+        let cleaned = name
+            .replacingOccurrences(of: "@", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = cleaned.split(whereSeparator: { $0.isWhitespace || $0 == "_" || $0 == "-" })
+        if parts.count >= 2, let first = parts[0].first, let second = parts[1].first {
+            return "\(first)\(second)".uppercased()
+        }
+        if let first = cleaned.first {
+            return String(first).uppercased()
+        }
+        return ""
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: gradientPair,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            if let loadedImage {
+                Image(uiImage: loadedImage)
+                    .resizable()
+                    .scaledToFill()
+                    .transition(.opacity)
+            } else if !initials.isEmpty {
+                Text(initials)
+                    .font(.system(size: max(10, size * 0.40), weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.system(size: max(11, size * 0.44), weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay {
+            Circle()
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+        }
+        .task(id: url?.absoluteString ?? "none") {
+            guard !isDefaultSoundCloudPlaceholder, let url else {
+                loadedImage = nil
+                return
+            }
+            let img = await ArtworkMemoryCache.shared.loadImage(url: url)
+            if let img {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    loadedImage = img
+                }
+            }
+        }
+    }
+}

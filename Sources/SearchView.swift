@@ -31,29 +31,24 @@ struct SearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("Поиск")
-                    .font(.system(size: 34, weight: .bold))
-                    .tracking(-0.4)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-
-                // Стеклянная поисковая строка-капсула
-                searchCapsuleBar
-                    .padding(.horizontal, 20)
-
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     genresBrowseGrid
                         .padding(.horizontal, 20)
+                        .padding(.top, 6)
                 } else {
                     liveSearchResultsSection
-                        .padding(.horizontal, 20)
+                        .padding(.top, 6)
                 }
-
-                FloatingBarsBottomSpacer()
             }
         }
+        .contentMargins(.bottom, 20, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationBarHidden(true)
+        .navigationTitle("Поиск")
+        .navigationBarTitleDisplayMode(.large)
+        .searchable(text: $query, prompt: "Треки, артисты, плейлисты")
+        .onSubmit(of: .search) {
+            triggerDebouncedSearch(for: query, immediate: true)
+        }
         .onChange(of: query) { _, newValue in
             triggerDebouncedSearch(for: newValue)
         }
@@ -62,53 +57,7 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - Поисковая строка-капсула
-
-    private var searchCapsuleBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            TextField("Треки, артисты, плейлисты", text: $query)
-                .font(.system(size: 16))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .onSubmit {
-                    triggerDebouncedSearch(for: query, immediate: true)
-                }
-
-            if isSearching {
-                ProgressView()
-                    .scaleEffect(0.8)
-            } else if !query.isEmpty {
-                Button {
-                    query = ""
-                    foundTracks = []
-                    foundArtists = []
-                    foundPlaylists = []
-                    searchError = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 17))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 46)
-        .background(
-            Capsule()
-                .fill(theme.cardBackground(in: systemScheme))
-                .overlay(
-                    Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                )
-        )
-    }
-
-    // MARK: - Сетка карточек жанров и настроений
+    // MARK: - Сетка карточек жанров и тегов
 
     private var genresBrowseGrid: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -119,7 +68,6 @@ struct SearchView: View {
             LazyVGrid(columns: genreColumns, spacing: 12) {
                 ForEach(SCGenreCard.presets) { card in
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         selectedScope = .tracks
                         query = card.query
                     } label: {
@@ -148,7 +96,7 @@ struct SearchView: View {
                         }
                         .frame(height: 92)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.95))
                 }
             }
         }
@@ -157,36 +105,45 @@ struct SearchView: View {
     // MARK: - Результаты живого поиска
 
     private var liveSearchResultsSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Капсульный переключатель категорий поиска
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 ForEach(SearchScopeTab.allCases) { scope in
                     let active = (selectedScope == scope)
                     Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                             selectedScope = scope
                         }
                     } label: {
                         Text(scope.rawValue)
                             .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(active ? Color.white : Color.primary)
                             .padding(.horizontal, 16)
                             .frame(height: 34)
-                            .background(
-                                Capsule().fill(active ? theme.accentColor : theme.cardBackground(in: systemScheme))
-                            )
+                            .background {
+                                if active {
+                                    Capsule().fill(theme.accentColor)
+                                }
+                            }
+                            .interactiveGlassCapsule(tint: active ? theme.accentColor : nil)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
                 }
                 Spacer()
+                if isSearching {
+                    ProgressView()
+                        .scaleEffect(0.85)
+                }
             }
+            .padding(.horizontal, 20)
 
             if let searchError {
                 Text(searchError)
                     .font(.system(size: 14))
                     .foregroundStyle(.red)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
             }
 
             switch selectedScope {
@@ -194,10 +151,13 @@ struct SearchView: View {
                 if !isSearching && foundTracks.isEmpty {
                     emptySearchPlaceholder("Треки не найдены")
                 } else {
-                    LazyVStack(spacing: 4) {
-                        ForEach(foundTracks) { track in
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(foundTracks.enumerated()), id: \.element.id) { idx, track in
                             TrackRowView(track: track, contextQueue: foundTracks)
-                            Divider().opacity(0.35)
+                                .padding(.horizontal, 20)
+                            if idx < foundTracks.count - 1 {
+                                Divider().padding(.leading, 80)
+                            }
                         }
                     }
                 }
@@ -206,19 +166,17 @@ struct SearchView: View {
                 if !isSearching && foundArtists.isEmpty {
                     emptySearchPlaceholder("Артисты не найдены")
                 } else {
-                    LazyVStack(spacing: 10) {
-                        ForEach(foundArtists) { artist in
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(foundArtists.enumerated()), id: \.element.id) { idx, artist in
                             NavigationLink {
                                 PlaylistDetailView(mode: .artist(artist))
                             } label: {
                                 HStack(spacing: 14) {
-                                    ArtworkImageView(
+                                    ArtistAvatarView(
                                         url: artist.highResAvatarURL,
-                                        cornerRadius: 26,
-                                        placeholderIcon: "person.fill"
+                                        name: artist.username,
+                                        size: 52
                                     )
-                                    .frame(width: 52, height: 52)
-                                    .clipShape(Circle())
 
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(artist.username)
@@ -232,16 +190,18 @@ struct SearchView: View {
                                     Spacer()
 
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
-                                .padding(10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(theme.cardBackground(in: systemScheme))
-                                )
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
+
+                            if idx < foundArtists.count - 1 {
+                                Divider().padding(.leading, 86)
+                            }
                         }
                     }
                 }
@@ -250,15 +210,15 @@ struct SearchView: View {
                 if !isSearching && foundPlaylists.isEmpty {
                     emptySearchPlaceholder("Плейлисты не найдены")
                 } else {
-                    LazyVStack(spacing: 10) {
-                        ForEach(foundPlaylists) { playlist in
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(foundPlaylists.enumerated()), id: \.element.id) { idx, playlist in
                             NavigationLink {
                                 PlaylistDetailView(mode: .playlist(playlist))
                             } label: {
                                 HStack(spacing: 12) {
                                     ArtworkImageView(
                                         url: playlist.highResArtworkURL,
-                                        cornerRadius: 10,
+                                        cornerRadius: 12,
                                         placeholderIcon: "music.note.list"
                                     )
                                     .frame(width: 56, height: 56)
@@ -277,16 +237,18 @@ struct SearchView: View {
                                     Spacer()
 
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
-                                .padding(10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(theme.cardBackground(in: systemScheme))
-                                )
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
+
+                            if idx < foundPlaylists.count - 1 {
+                                Divider().padding(.leading, 88)
+                            }
                         }
                     }
                 }

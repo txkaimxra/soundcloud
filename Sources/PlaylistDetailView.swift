@@ -90,39 +90,6 @@ struct PlaylistDetailView: View {
                     .listRowBackground(theme.backgroundColor(in: systemScheme))
             }
 
-            // Поле быстрого фильтра внутри плейлиста
-            if !activeTracks.isEmpty {
-                Section {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        TextField("Фильтр по названию или артисту", text: $filterQuery)
-                            .font(.system(size: 15))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        if !filterQuery.isEmpty {
-                            Button {
-                                filterQuery = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 38)
-                    .background(
-                        Capsule().fill(theme.cardBackground(in: systemScheme))
-                    )
-                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 10, trailing: 20))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(theme.backgroundColor(in: systemScheme))
-                }
-            }
-
-            // Состояние загрузки / ошибки / список треков со свайпами
             if isLoading && activeTracks.isEmpty {
                 Section {
                     HStack {
@@ -148,6 +115,7 @@ struct PlaylistDetailView: View {
                             Task { await loadCollectionIfNeeded(force: true) }
                         }
                         .font(.system(size: 15, weight: .semibold))
+                        .buttonStyle(AppleMusicButtonStyle())
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
@@ -179,15 +147,13 @@ struct PlaylistDetailView: View {
                     }
                 }
             }
-
-            FloatingBarsBottomSpacer()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 20, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $filterQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск в списке")
         .toolbar {
             if mode != .offline && !activeTracks.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -203,11 +169,10 @@ struct PlaylistDetailView: View {
         }
     }
 
-    // MARK: - Центральная обложка 220x220 + кнопки «Слушать», «Перемешать» и «Скачать всё»
+    // MARK: - Центральная обложка 220x220 + Liquid Glass кнопки «Слушать», «Перемешать», «Скачать всё»
 
     private var headerHeroView: some View {
         VStack(spacing: 14) {
-            // Крупная обложка по центру (220x220, скругление 16pt)
             Group {
                 switch mode {
                 case .liked:
@@ -238,7 +203,13 @@ struct PlaylistDetailView: View {
                             .font(.system(size: 74, weight: .bold))
                             .foregroundStyle(.white)
                     }
-                case .playlist, .artist:
+                case .artist(let user):
+                    ArtistAvatarView(
+                        url: user.highResAvatarURL,
+                        name: user.username,
+                        size: 200
+                    )
+                case .playlist:
                     ArtworkImageView(
                         url: mode.coverURL ?? activeTracks.first?.highResArtworkURL,
                         cornerRadius: 16,
@@ -247,10 +218,9 @@ struct PlaylistDetailView: View {
                 }
             }
             .frame(width: 220, height: 220)
-            .shadow(color: Color.black.opacity(0.22), radius: 20, x: 0, y: 10)
+            .shadow(color: Color.black.opacity(0.22), radius: 22, x: 0, y: 10)
             .padding(.top, 4)
 
-            // Заголовок и автор
             VStack(spacing: 4) {
                 Text(mode.title)
                     .font(.system(size: 22, weight: .bold))
@@ -266,11 +236,9 @@ struct PlaylistDetailView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // Капсульные кнопки «Слушать» и «Перемешать»
             HStack(spacing: 12) {
                 Button {
                     guard let first = filteredTracks.first else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     player.playTrack(first, in: filteredTracks, startShuffled: false)
                 } label: {
                     Label("Слушать", systemImage: "play.fill")
@@ -280,12 +248,11 @@ struct PlaylistDetailView: View {
                         .frame(height: 46)
                         .background(Capsule().fill(theme.accentColor))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppleMusicButtonStyle())
                 .disabled(filteredTracks.isEmpty)
 
                 Button {
                     guard !filteredTracks.isEmpty else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     player.playShuffled(tracks: filteredTracks)
                 } label: {
                     Label("Перемешать", systemImage: "shuffle")
@@ -293,14 +260,13 @@ struct PlaylistDetailView: View {
                         .foregroundStyle(theme.accentColor)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
-                        .background(Capsule().fill(theme.cardBackground(in: systemScheme)))
+                        .interactiveGlassCapsule()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppleMusicButtonStyle())
                 .disabled(filteredTracks.isEmpty)
             }
             .padding(.top, 4)
 
-            // Кнопка «Скачать всё» с индикатором прогресса
             if mode != .offline && !activeTracks.isEmpty {
                 if let batchProgress = cache.activePlaylistProgress[mode.syntheticID] {
                     VStack(spacing: 6) {
@@ -314,7 +280,6 @@ struct PlaylistDetailView: View {
                     .padding(.top, 4)
                 } else {
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         Task {
                             await cache.downloadPlaylist(playlistId: mode.syntheticID, tracks: activeTracks)
                         }
@@ -327,9 +292,9 @@ struct PlaylistDetailView: View {
                         .foregroundStyle(allCached ? Color.secondary : theme.accentColor)
                         .padding(.horizontal, 16)
                         .frame(height: 36)
-                        .background(Capsule().fill(theme.cardBackground(in: systemScheme)))
+                        .interactiveGlassCapsule()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppleMusicButtonStyle())
                     .disabled(allCached)
                 }
             }

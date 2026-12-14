@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Режимы оформления, акценты и настройки звука
 
@@ -35,7 +36,7 @@ enum AppAccentColor: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .iosBlue: return "Синий iOS"
+        case .iosBlue: return "Синий"
         case .appleRed: return "Красный"
         case .scOrange: return "Оранжевый"
         }
@@ -51,15 +52,17 @@ enum AppAccentColor: String, CaseIterable, Identifiable {
 }
 
 enum AudioQualityPreference: String, CaseIterable, Identifiable {
-    case highGoPlus = "highGoPlus"
-    case standard = "standard"
+    case auto = "auto"
+    case high256AAC = "high256AAC"
+    case economy64Opus = "economy64Opus"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .highGoPlus: return "Высокое (Go+ 256 кбит/с)"
-        case .standard: return "Стандартное (160 кбит/с)"
+        case .auto: return "Авто"
+        case .high256AAC: return "Высокое (256 AAC)"
+        case .economy64Opus: return "Экономия (64 Opus)"
         }
     }
 }
@@ -104,7 +107,7 @@ enum PlaybackSpeedPreset: Double, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Менеджер темы и визуальных токенов DESIGN_SPEC.md
+// MARK: - Менеджер темы и визуальных токенов
 
 @MainActor
 final class ThemeManager: ObservableObject {
@@ -135,8 +138,8 @@ final class ThemeManager: ObservableObject {
         let rawAccent = UserDefaults.standard.string(forKey: Keys.accentChoice) ?? AppAccentColor.iosBlue.rawValue
         self.accentChoice = AppAccentColor(rawValue: rawAccent) ?? .iosBlue
 
-        let rawQuality = UserDefaults.standard.string(forKey: Keys.qualityPreference) ?? AudioQualityPreference.highGoPlus.rawValue
-        self.qualityPreference = AudioQualityPreference(rawValue: rawQuality) ?? .highGoPlus
+        let rawQuality = UserDefaults.standard.string(forKey: Keys.qualityPreference) ?? AudioQualityPreference.auto.rawValue
+        self.qualityPreference = AudioQualityPreference(rawValue: rawQuality) ?? .auto
     }
 
     var accentColor: Color {
@@ -162,25 +165,9 @@ final class ThemeManager: ObservableObject {
     func elevatedBackground(in systemScheme: ColorScheme) -> Color {
         isDark(in: systemScheme) ? Color(hex: 0x1C1C1E) : Color(hex: 0xFFFFFF)
     }
-
-    func glassStrokeGradient(in systemScheme: ColorScheme) -> LinearGradient {
-        if isDark(in: systemScheme) {
-            return LinearGradient(
-                colors: [Color.white.opacity(0.34), Color.white.opacity(0.10)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        } else {
-            return LinearGradient(
-                colors: [Color.white.opacity(0.85), Color.black.opacity(0.10)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-    }
 }
 
-// MARK: - Расширения Color и модификаторы Liquid Glass (iOS 26 Style)
+// MARK: - Расширения Color и нативные пружинные стили Apple Music (iOS 26 Liquid Glass)
 
 extension Color {
     init(hex: UInt32, alpha: Double = 1.0) {
@@ -191,77 +178,68 @@ extension Color {
     }
 }
 
-struct LiquidGlassCapsuleModifier: ViewModifier {
-    @Environment(\.colorScheme) private var systemScheme
-    @ObservedObject private var theme = ThemeManager.shared
-    var useRegularMaterial: Bool = false
+/// Единый пружинный стиль нажатия Apple Music с лёгким стеклянным бликом и тактильным хаптиком.
+struct AppleMusicButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.94
+    var hapticStyle: UIImpactFeedbackGenerator.FeedbackStyle = .light
 
-    func body(content: Content) -> some View {
-        let dark = theme.isDark(in: systemScheme)
-        content
-            .background {
-                ZStack {
-                    if useRegularMaterial {
-                        Capsule()
-                            .fill(.regularMaterial)
-                    } else {
-                        Capsule()
-                            .fill(.ultraThinMaterial)
-                    }
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(dark ? 0.08 : 0.42),
-                                    Color.clear
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                }
-            }
-            .overlay {
-                Capsule()
-                    .strokeBorder(theme.glassStrokeGradient(in: systemScheme), lineWidth: 0.5)
-            }
-            .shadow(color: Color.black.opacity(dark ? 0.42 : 0.12), radius: 16, x: 0, y: 6)
+    func makeBody(configuration: Configuration) -> some View {
+        AppleMusicInteractiveBody(
+            configuration: configuration,
+            pressedScale: pressedScale,
+            hapticStyle: hapticStyle
+        )
     }
 }
 
-struct LiquidGlassCircleModifier: ViewModifier {
-    @Environment(\.colorScheme) private var systemScheme
-    @ObservedObject private var theme = ThemeManager.shared
+private struct AppleMusicInteractiveBody: View {
+    let configuration: ButtonStyle.Configuration
+    let pressedScale: CGFloat
+    let hapticStyle: UIImpactFeedbackGenerator.FeedbackStyle
 
-    func body(content: Content) -> some View {
-        let dark = theme.isDark(in: systemScheme)
-        content
-            .background {
-                ZStack {
-                    Circle().fill(.ultraThinMaterial)
-                    Circle().fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(dark ? 0.09 : 0.45), Color.clear],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+    var body: some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .brightness(configuration.isPressed ? 0.08 : 0.0)
+            .animation(.spring(response: 0.28, dampingFraction: 0.68), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { _, isPressed in
+                if isPressed {
+                    UIImpactFeedbackGenerator(style: hapticStyle).impactOccurred()
                 }
             }
-            .overlay {
-                Circle()
-                    .strokeBorder(theme.glassStrokeGradient(in: systemScheme), lineWidth: 0.5)
-            }
-            .shadow(color: Color.black.opacity(dark ? 0.42 : 0.12), radius: 16, x: 0, y: 6)
     }
 }
 
 extension View {
-    func liquidGlassCapsule(regular: Bool = false) -> some View {
-        modifier(LiquidGlassCapsuleModifier(useRegularMaterial: regular))
+    /// Применяет нативный iOS 26 Liquid Glass эффект с интерактивным откликом.
+    func interactiveGlassCapsule(tint: Color? = nil) -> some View {
+        Group {
+            if let tint {
+                self.glassEffect(.regular.tint(tint).interactive(), in: Capsule())
+            } else {
+                self.glassEffect(.regular.interactive(), in: Capsule())
+            }
+        }
     }
 
-    func liquidGlassCircle() -> some View {
-        modifier(LiquidGlassCircleModifier())
+    func interactiveGlassCircle(tint: Color? = nil) -> some View {
+        Group {
+            if let tint {
+                self.glassEffect(.regular.tint(tint).interactive(), in: Circle())
+            } else {
+                self.glassEffect(.regular.interactive(), in: Circle())
+            }
+        }
+    }
+
+    func interactiveGlassRect(cornerRadius: CGFloat = 18, tint: Color? = nil) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return Group {
+            if let tint {
+                self.glassEffect(.regular.tint(tint).interactive(), in: shape)
+            } else {
+                self.glassEffect(.regular.interactive(), in: shape)
+            }
+        }
     }
 }

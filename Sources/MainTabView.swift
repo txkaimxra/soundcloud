@@ -1,36 +1,13 @@
 import SwiftUI
 
-enum MainTab: Int, CaseIterable, Identifiable {
-    case home = 0
-    case stream = 1
-    case library = 2
-    case search = 3
-
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .home: return "Главная"
-        case .stream: return "Поток"
-        case .library: return "Медиатека"
-        case .search: return "Поиск"
-        }
-    }
-
-    var iconName: String {
-        switch self {
-        case .home: return "house.fill"
-        case .stream: return "waveform"
-        case .library: return "square.stack.fill"
-        case .search: return "magnifyingglass"
-        }
-    }
-
-    static let primaryCapsuleTabs: [MainTab] = [.home, .stream, .library]
+enum MainTab: Hashable {
+    case home
+    case stream
+    case library
+    case search
 }
 
 struct MainTabView: View {
-    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var api = SoundCloudAPI.shared
@@ -42,76 +19,52 @@ struct MainTabView: View {
     @Namespace private var playerNamespace
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Основной контент активной вкладки
-            ZStack {
+        TabView(selection: $selectedTab) {
+            Tab("Главная", systemImage: "house.fill", value: MainTab.home) {
                 NavigationStack {
                     HomeView(onOpenSettings: { isSettingsPresented = true })
                 }
-                .opacity(selectedTab == .home ? 1 : 0)
-                .allowsHitTesting(selectedTab == .home)
+            }
 
+            Tab("Поток", systemImage: "waveform", value: MainTab.stream) {
                 NavigationStack {
                     StreamView(onOpenSettings: { isSettingsPresented = true })
                 }
-                .opacity(selectedTab == .stream ? 1 : 0)
-                .allowsHitTesting(selectedTab == .stream)
+            }
 
+            Tab("Медиатека", systemImage: "square.stack.fill", value: MainTab.library) {
                 NavigationStack {
                     LibraryView(onOpenSettings: { isSettingsPresented = true })
                 }
-                .opacity(selectedTab == .library ? 1 : 0)
-                .allowsHitTesting(selectedTab == .library)
+            }
 
+            Tab(value: MainTab.search, role: .search) {
                 NavigationStack {
                     SearchView()
                 }
-                .opacity(selectedTab == .search ? 1 : 0)
-                .allowsHitTesting(selectedTab == .search)
+            } label: {
+                Label("Поиск", systemImage: "magnifyingglass")
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-
-            // Плавающий стеклянный мини-плеер + разделённый таб-бар iOS 26 Liquid Glass
-            if !isFullPlayerPresented {
-                VStack(spacing: 8) {
-                    MiniPlayerBar(
-                        namespace: playerNamespace,
-                        isExpanded: isFullPlayerPresented,
-                        onExpand: {
-                            withAnimation(.spring(response: 0.46, dampingFraction: 0.84)) {
-                                isFullPlayerPresented = true
-                            }
-                        }
-                    )
-
-                    splitLiquidGlassTabBar
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewBottomAccessory {
+            MiniPlayerBar(
+                onExpand: {
+                    isFullPlayerPresented = true
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 6)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .zIndex(10)
-            }
-
-            // Полноэкранный плеер Apple Music iOS 26
-            if isFullPlayerPresented {
-                FullPlayerView(
-                    namespace: playerNamespace,
-                    onDismiss: {
-                        withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
-                            isFullPlayerPresented = false
-                        }
-                    }
-                )
-                .transition(.asymmetric(
-                    insertion: .move(edge: .bottom).combined(with: .opacity),
-                    removal: .move(edge: .bottom).combined(with: .opacity)
-                ))
-                .zIndex(30)
-            }
+            )
+            .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
         }
         .tint(theme.accentColor)
         .preferredColorScheme(theme.themeMode.preferredColorScheme)
+        .fullScreenCover(isPresented: $isFullPlayerPresented) {
+            FullPlayerView(
+                onDismiss: {
+                    isFullPlayerPresented = false
+                }
+            )
+            .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerNamespace))
+        }
         .sheet(isPresented: $isSettingsPresented) {
             SettingsSheetView()
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
@@ -121,92 +74,9 @@ struct MainTabView: View {
             try? await api.bootstrapAllData()
         }
     }
-
-    // MARK: - Разделённый стеклянный таб-бар iOS 26 (Основная капсула + круглая капсула «Поиск»)
-
-    private var splitLiquidGlassTabBar: some View {
-        let dark = theme.isDark(in: systemScheme)
-
-        return HStack(spacing: 10) {
-            // Основная капсула: Главная, Поток, Медиатека
-            HStack(spacing: 4) {
-                ForEach(MainTab.primaryCapsuleTabs) { tab in
-                    let isSelected = (selectedTab == tab)
-                    Button {
-                        if selectedTab != tab {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
-                                selectedTab = tab
-                            }
-                        }
-                    } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: tab.iconName)
-                                .font(.system(size: 18, weight: isSelected ? .semibold : .medium))
-                            Text(tab.title)
-                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(isSelected ? theme.accentColor : Color.secondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(dark ? Color.white.opacity(0.12) : theme.accentColor.opacity(0.13))
-                            }
-                        }
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 5)
-            .frame(height: 58)
-            .liquidGlassCapsule()
-
-            // Отдельная круглая стеклянная капсула «Поиск» (роль .search из iOS 26)
-            let isSearchSelected = (selectedTab == .search)
-            Button {
-                if selectedTab != .search {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
-                        selectedTab = .search
-                    }
-                }
-            } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: MainTab.search.iconName)
-                        .font(.system(size: 19, weight: isSearchSelected ? .bold : .semibold))
-                    Text(MainTab.search.title)
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .foregroundStyle(isSearchSelected ? theme.accentColor : Color.secondary)
-                .frame(width: 58, height: 58)
-                .background {
-                    if isSearchSelected {
-                        Circle()
-                            .fill(dark ? Color.white.opacity(0.14) : theme.accentColor.opacity(0.14))
-                            .padding(4)
-                    }
-                }
-                .liquidGlassCircle()
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
 }
 
-// MARK: - Нижний отступ прокрутки под плавающий мини-плеер и стеклянный таб-бар
-
-struct FloatingBarsBottomSpacer: View {
-    var body: some View {
-        Color.clear.frame(height: 136)
-    }
-}
-
-// MARK: - Универсальная строка трека со свайп-действиями и контекстным меню
+// MARK: - Универсальная строка трека в стиле Apple Music со свайп-действиями и контекстным меню
 
 struct TrackRowView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -226,7 +96,6 @@ struct TrackRowView: View {
         let downloadProgress = cache.activeTrackDownloads[track.id]
 
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             if isCurrent {
                 player.togglePlayPause()
             } else {
@@ -239,13 +108,13 @@ struct TrackRowView: View {
                         ArtworkImageView(
                             url: track.highResArtworkURL,
                             trackId: track.id,
-                            cornerRadius: 8
+                            cornerRadius: 10
                         )
                         .frame(width: 48, height: 48)
 
                         if isCurrent {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.black.opacity(0.38))
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.black.opacity(0.40))
                                 .frame(width: 48, height: 48)
                             Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
                                 .font(.system(size: 16, weight: .bold))
@@ -265,6 +134,8 @@ struct TrackRowView: View {
                         if track.isPreviewOnly {
                             Text("Go+")
                                 .font(.system(size: 9, weight: .bold))
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
                                 .background(Capsule().fill(theme.accentColor.opacity(0.16)))
@@ -319,10 +190,10 @@ struct TrackRowView: View {
                         .contentShape(Rectangle())
                 }
             }
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
                 player.insertNextInQueue(track)
