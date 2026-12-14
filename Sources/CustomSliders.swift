@@ -1,3 +1,6 @@
+import AVFoundation
+import Combine
+import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -51,13 +54,16 @@ struct ElasticBarSlider: View {
                     .fill(trackColor)
                     .frame(width: effectiveWidth, height: currentBarHeight)
 
-                Capsule()
-                    .fill(fillColor.opacity((isDragging || externalExpanded) ? 1.0 : 0.88))
-                    .frame(
-                        width: max(currentBarHeight, effectiveWidth * normalizedFraction),
-                        height: currentBarHeight
-                    )
+                if normalizedFraction > 0.001 {
+                    Capsule()
+                        .fill(fillColor.opacity((isDragging || externalExpanded) ? 1.0 : 0.88))
+                        .frame(
+                            width: min(effectiveWidth, max(currentBarHeight * 0.45, effectiveWidth * normalizedFraction)),
+                            height: currentBarHeight
+                        )
+                }
             }
+            .clipShape(Capsule())
             .frame(width: width, height: 26, alignment: totalOvershoot < 0 ? .trailing : .leading)
             .offset(x: stretchOffset)
             .contentShape(Rectangle())
@@ -117,7 +123,7 @@ struct ElasticBarSlider: View {
                     }
             )
         }
-        .frame(height: 26)
+        .frame(height: 28)
     }
 }
 
@@ -390,7 +396,7 @@ struct MarqueeText: View {
                 animationTask?.cancel()
             }
         }
-        .frame(height: 26)
+        .frame(height: 28)
     }
 
     private func restartMarqueeIfNeeded() {
@@ -413,6 +419,157 @@ struct MarqueeText: View {
                 }
                 try? await Task.sleep(nanoseconds: UInt64((duration + 0.25) * 1_000_000_000))
                 if Task.isCancelled { return }
+            }
+        }
+    }
+}
+
+
+// MARK: - Настоящая плавная громкость (HiddenVolumeController + KVO + ElasticVolumeBar без круглой точки)
+
+@MainActor
+final class SystemVolumeController: ObservableObject {
+    @Published var animatedVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    @Published var isHardwareAdjusting: Bool = false
+    @Published var hardwareEdgeOvershoot: CGFloat = 0
+    @Published var hardwareEdgeBounceTick: Int = 0
+
+    var isUserDragging: Bool = false
+    weak var systemSlider: UISlider?
+
+    private var cancellable: AnyCancellable?
+    private var pulseResetTask: Task<Void, Never>?
+
+    init() {
+        cancellable = AVAudioSession.sharedInstance()
+            .publisher(for: \.outputVolume)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] newVolume in
+                guard let self else { return }
+                let clamped = min(1.0, max(0.0, newVolume))
+                withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.78)) {
+                    self.animatedVolume = clamped
+                }
+                if !self.isUserDragging {
+                    self.triggerHardwareButtonPulse(newVolume: clamped)
+                }
+            }
+    }
+
+    func setSystemVolume(_ value: Float) {
+        let clamped = min(1.0, max(0.0, value))
+        animatedVolume = clamped
+        systemSlider?.setValue(clamped, animated: false)
+        systemSlider?.sendActions(for: .valueChanged)
+    }
+
+    private func triggerHardwareButtonPulse(newVolume: Float) {
+        pulseResetTask?.cancel()
+        withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.78)) {
+            isHardwareAdjusting = true
+            if newVolume <= 0.005 {
+                hardwareEdgeOvershoot = -4.0
+                hardwareEdgeBounceTick += 1
+            } else if newVolume >= 0.995 {
+                hardwareEdgeOvershoot = 4.0
+                hardwareEdgeBounceTick += 1
+            } else {
+                hardwareEdgeOvershoot = 0
+            }
+        }
+
+        pulseResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if !Task.isCancelled {
+                await MainActor.run {
+                    withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.78)) {
+                        self?.isHardwareAdjusting = false
+                        self?.hardwareEdgeOvershoot = 0
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Полностью скрытый за экраном MPVolumeView (alpha = 0.001) — только подавляет системный HUD и передаёт значения в системный UISlider
+struct HiddenVolumeController: UIViewRepresentable {
+    let controller: SystemVolumeController
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
+        view.alpha = 0.001
+        view.isUserInteractionEnabled = false
+        if let slider = view.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            Task { @MainActor in
+                controller.systemSlider = slider
+            }
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        uiView.alpha = 0.001
+        if controller.systemSlider == nil,
+           let slider = uiView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            Task { @MainActor in
+                controller.systemSlider = slider
+            }
+        }
+    }
+}
+
+/// Чистая SwiftUI-полоса громкости Apple Music iOS 26 (без белой точки, плавная физика аппаратных кнопок и rubber-band на краях)
+struct ElasticVolumeBar: View {
+    @ObservedObject var volumeController: SystemVolumeController
+    @Binding var minSpeakerBounce: Int
+    @Binding var maxSpeakerBounce: Int
+
+    var body: some View {
+        let isHighlighted = volumeController.isUserDragging || volumeController.isHardwareAdjusting
+
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isHighlighted ? Color.white : Color.white.opacity(0.55))
+                .symbolEffect(.bounce, value: minSpeakerBounce)
+                .scaleEffect(isHighlighted ? 1.10 : 1.0)
+                .animation(.interactiveSpring(response: 0.28, dampingFraction: 0.76), value: isHighlighted)
+
+            ElasticBarSlider(
+                value: Binding(
+                    get: { Double(volumeController.animatedVolume) },
+                    set: { volumeController.setSystemVolume(Float($0)) }
+                ),
+                range: 0...1,
+                fillColor: .white,
+                trackColor: Color.white.opacity(0.24),
+                restHeight: 7,
+                activeHeight: 12,
+                externalExpanded: volumeController.isHardwareAdjusting,
+                externalExpandedHeight: 10.5,
+                externalOvershoot: volumeController.hardwareEdgeOvershoot,
+                onEditingChanged: { dragging in
+                    volumeController.isUserDragging = dragging
+                },
+                onEdgeBounce: { isMax in
+                    if isMax { maxSpeakerBounce += 1 } else { minSpeakerBounce += 1 }
+                }
+            )
+            .animation(.interactiveSpring(response: 0.30, dampingFraction: 0.78), value: volumeController.animatedVolume)
+
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isHighlighted ? Color.white : Color.white.opacity(0.55))
+                .symbolEffect(.bounce, value: maxSpeakerBounce)
+                .scaleEffect(isHighlighted ? 1.10 : 1.0)
+                .animation(.interactiveSpring(response: 0.28, dampingFraction: 0.76), value: isHighlighted)
+        }
+        .onChange(of: volumeController.hardwareEdgeBounceTick) { _, _ in
+            if volumeController.hardwareEdgeOvershoot < 0 {
+                minSpeakerBounce += 1
+            } else if volumeController.hardwareEdgeOvershoot > 0 {
+                maxSpeakerBounce += 1
             }
         }
     }

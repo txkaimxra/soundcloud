@@ -22,6 +22,10 @@ struct SearchView: View {
     @State private var isSearching: Bool = false
     @State private var searchError: String?
     @State private var searchTask: Task<Void, Never>?
+    @State private var recentQueries: [String] = UserDefaults.standard.stringArray(forKey: "sc.search.history") ?? []
+
+    private let historyKey = "sc.search.history"
+    private let maxHistoryCount = 10
 
     private let genreColumns = [
         GridItem(.flexible(), spacing: 12),
@@ -32,9 +36,13 @@ struct SearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !recentQueries.isEmpty {
+                        recentSearchHistorySection
+                            .padding(.top, 4)
+                    }
                     genresBrowseGrid
                         .padding(.horizontal, 20)
-                        .padding(.top, 6)
+                        .padding(.top, recentQueries.isEmpty ? 6 : 2)
                 } else {
                     liveSearchResultsSection
                         .padding(.top, 6)
@@ -44,9 +52,10 @@ struct SearchView: View {
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Поиск")
-        .navigationBarTitleDisplayMode(.large)
+        .toolbarTitleDisplayMode(.inlineLarge)
         .searchable(text: $query, prompt: "Треки, артисты, плейлисты")
         .onSubmit(of: .search) {
+            recordSearchHistory(query)
             triggerDebouncedSearch(for: query, immediate: true)
         }
         .onChange(of: query) { _, newValue in
@@ -55,6 +64,94 @@ struct SearchView: View {
         .onChange(of: selectedScope) { _, _ in
             triggerDebouncedSearch(for: query, immediate: true)
         }
+    }
+
+    // MARK: - История последних 10 поисковых запросов
+
+    private var recentSearchHistorySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Недавние запросы")
+                    .font(.system(size: 22, weight: .bold))
+                    .tracking(-0.2)
+
+                Spacer()
+
+                Button("Очистить") {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        recentQueries.removeAll()
+                        UserDefaults.standard.removeObject(forKey: historyKey)
+                    }
+                }
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.accentColor)
+                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.94))
+            }
+            .padding(.horizontal, 20)
+
+            VStack(spacing: 0) {
+                ForEach(Array(recentQueries.enumerated()), id: \.element) { idx, item in
+                    HStack(spacing: 12) {
+                        Button {
+                            query = item
+                            triggerDebouncedSearch(for: item, immediate: true)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24)
+
+                                Text(item)
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                Spacer()
+                            }
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                removeSearchHistoryItem(item)
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 28, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 20)
+
+                    if idx < recentQueries.count - 1 {
+                        Divider().padding(.leading, 56)
+                    }
+                }
+            }
+        }
+    }
+
+    private func recordSearchHistory(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return }
+        var updated = recentQueries.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+        updated.insert(trimmed, at: 0)
+        if updated.count > maxHistoryCount {
+            updated = Array(updated.prefix(maxHistoryCount))
+        }
+        recentQueries = updated
+        UserDefaults.standard.set(updated, forKey: historyKey)
+    }
+
+    private func removeSearchHistoryItem(_ item: String) {
+        recentQueries.removeAll { $0 == item }
+        UserDefaults.standard.set(recentQueries, forKey: historyKey)
     }
 
     // MARK: - Сетка карточек жанров и тегов
@@ -280,7 +377,7 @@ struct SearchView: View {
 
         searchTask = Task {
             if !immediate {
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                try? await Task.sleep(nanoseconds: 300_000_000)
             }
             if Task.isCancelled { return }
 
@@ -291,13 +388,22 @@ struct SearchView: View {
                 switch selectedScope {
                 case .tracks:
                     let res = try await api.searchTracks(query: trimmed)
-                    if !Task.isCancelled { foundTracks = res }
+                    if !Task.isCancelled {
+                        foundTracks = res
+                        if !res.isEmpty { recordSearchHistory(trimmed) }
+                    }
                 case .artists:
                     let res = try await api.searchArtists(query: trimmed)
-                    if !Task.isCancelled { foundArtists = res }
+                    if !Task.isCancelled {
+                        foundArtists = res
+                        if !res.isEmpty { recordSearchHistory(trimmed) }
+                    }
                 case .playlists:
                     let res = try await api.searchPlaylists(query: trimmed)
-                    if !Task.isCancelled { foundPlaylists = res }
+                    if !Task.isCancelled {
+                        foundPlaylists = res
+                        if !res.isEmpty { recordSearchHistory(trimmed) }
+                    }
                 }
             } catch {
                 if !Task.isCancelled {

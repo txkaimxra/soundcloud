@@ -63,11 +63,21 @@ struct FullPlayerView: View {
     @State private var minSpeakerBounce: Int = 0
     @State private var maxSpeakerBounce: Int = 0
 
+    // MARK: - Безопасные системные отступы (защита от обрезки под Dynamic Island при ignoresSafeArea)
+
+    private static var currentWindowSafeAreaInsets: UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
+        return keyWindow?.safeAreaInsets ?? UIEdgeInsets(top: 54, left: 0, bottom: 34, right: 0)
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let safeTop = geo.safeAreaInsets.top
-            let safeBottom = geo.safeAreaInsets.bottom
-            let artworkSide = min(geo.size.width - 48, geo.size.height * 0.43)
+            let windowInsets = Self.currentWindowSafeAreaInsets
+            let safeTop = max(geo.safeAreaInsets.top, windowInsets.top)
+            let safeBottom = max(geo.safeAreaInsets.bottom, windowInsets.bottom)
+            let artworkSide = min(geo.size.width - 48, geo.size.height * 0.42)
             let isFullBleed = (centerMode == .artwork && theme.artworkStyle == .fullBleed)
 
             ZStack(alignment: .top) {
@@ -85,24 +95,25 @@ struct FullPlayerView: View {
                         .transition(.opacity)
                 }
 
-                // Скрытый мост MPVolumeView для аппаратной громкости
-                HiddenSystemVolumeBridge(controller: volumeController)
+                // Полностью скрытый за экраном MPVolumeView (только подавление системного HUD и передача громкости)
+                HiddenVolumeController(controller: volumeController)
                     .frame(width: 1, height: 1)
-                    .opacity(0.01)
+                    .offset(x: -2000, y: -2000)
+                    .opacity(0.001)
                     .allowsHitTesting(false)
 
                 VStack(spacing: 0) {
-                    // Нативный верхний граббер (38x5pt, white 0.38) с отступом под safeArea
+                    // Нативный верхний граббер (36x5pt, white 0.35) строго ниже Dynamic Island / status bar
                     grabberHandle
-                        .padding(.top, max(10, safeTop + 4))
-                        .padding(.bottom, centerMode == .artwork ? 8 : 8)
+                        .padding(.top, safeTop + 6)
+                        .padding(.bottom, centerMode == .artwork ? 8 : 14)
 
                     if centerMode == .artwork {
                         if isFullBleed {
                             // Пространство для Full-Bleed обложки с тем же свайпом трека влево/вправо
                             Color.clear
                                 .frame(maxWidth: .infinity)
-                                .frame(height: max(180, geo.size.height * 0.36))
+                                .frame(height: max(180, geo.size.height * 0.35))
                                 .contentShape(Rectangle())
                                 .gesture(artworkHorizontalSwipeGesture)
                         } else {
@@ -126,7 +137,7 @@ struct FullPlayerView: View {
 
                         Spacer(minLength: 12)
                     } else {
-                        // Компактная шапка (48x48 миниатюра + название + кнопки)
+                        // Компактная шапка (48x48 миниатюра + название + кнопки) гарантированно ниже Dynamic Island
                         compactHeaderRow
                             .padding(.horizontal, 24)
                             .padding(.bottom, 12)
@@ -147,29 +158,40 @@ struct FullPlayerView: View {
                         .padding(.horizontal, 24)
                         .padding(.top, centerMode == .artwork ? 0 : 10)
 
-                    elasticVolumeRow
-                        .padding(.horizontal, 24)
-                        .padding(.top, centerMode == .artwork ? 22 : 14)
+                    ElasticVolumeBar(
+                        volumeController: volumeController,
+                        minSpeakerBounce: $minSpeakerBounce,
+                        maxSpeakerBounce: $maxSpeakerBounce
+                    )
+                    .padding(.horizontal, 24)
+                    .padding(.top, centerMode == .artwork ? 22 : 14)
 
                     bottomUtilityRow
                         .padding(.horizontal, 32)
                         .padding(.top, 16)
-                        .padding(.bottom, max(14, safeBottom + 6))
+                        .padding(.bottom, max(16, safeBottom + 6))
                 }
                 .compositingGroup()
                 .offset(y: max(0, dismissDragOffset))
 
                 // Плавающий стеклянный тост обратной связи
                 if let toast = player.statusToastMessage {
-                    Text(toast)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 9)
-                        .glassEffect(.regular, in: Capsule())
-                        .padding(.top, max(16, safeTop + 18))
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .zIndex(50)
+                    HStack(spacing: 7) {
+                        if let icon = player.statusToastIcon {
+                            Image(systemName: icon)
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(toast)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: Capsule())
+                    .padding(.top, safeTop + 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(50)
                 }
             }
         }
@@ -311,9 +333,9 @@ struct FullPlayerView: View {
 
     private var grabberHandle: some View {
         Capsule()
-            .fill(Color.white.opacity(0.38))
-            .frame(width: 38, height: 5)
-            .padding(.vertical, 8)
+            .fill(Color.white.opacity(0.35))
+            .frame(width: 36, height: 5)
+            .padding(.vertical, 6)
             .padding(.horizontal, 52)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -513,14 +535,14 @@ struct FullPlayerView: View {
             VStack(alignment: .leading, spacing: 3) {
                 MarqueeText(
                     text: track?.displayTitle ?? "Не исполняется",
-                    font: .title3.weight(.bold),
+                    font: .system(size: 22, weight: .bold),
                     textColor: .white
                 )
 
                 HStack(spacing: 6) {
                     Text(track?.artistName ?? "SoundCloud")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.72))
+                        .font(.system(size: 18, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.68))
                         .lineLimit(1)
 
                     if let remaining = player.sleepTimerRemainingSeconds {
@@ -559,7 +581,14 @@ struct FullPlayerView: View {
         return HStack(spacing: 10) {
             Button {
                 guard let track else { return }
-                Task { try? await api.toggleLike(for: track) }
+                let willLike = !isLiked
+                Task {
+                    try? await api.toggleLike(for: track)
+                    player.showToast(
+                        willLike ? "Добавлено в любимые" : "Удалено из любимых",
+                        icon: willLike ? "heart.fill" : "heart.slash"
+                    )
+                }
             } label: {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
                     .font(.system(size: 14, weight: .semibold))
@@ -753,63 +782,62 @@ struct FullPlayerView: View {
                 }
                 .frame(maxWidth: .infinity)
             } else {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 10) {
-                        ForEach(Array(player.upcomingTracks.enumerated()), id: \.offset) { offset, nextTrack in
-                            let realIndex = player.currentIndex + 1 + offset
-                            Button {
-                                player.jumpToQueueIndex(realIndex)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ArtworkImageView(
-                                        url: nextTrack.highResArtworkURL,
-                                        trackId: nextTrack.id,
-                                        cornerRadius: 8
-                                    )
-                                    .frame(width: 44, height: 44)
+                List {
+                    ForEach(Array(player.upcomingTracks.enumerated()), id: \.element.id) { offset, nextTrack in
+                        let realIndex = player.currentIndex + 1 + offset
+                        Button {
+                            player.jumpToQueueIndex(realIndex)
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkImageView(
+                                    url: nextTrack.highResArtworkURL,
+                                    trackId: nextTrack.id,
+                                    cornerRadius: 8
+                                )
+                                .frame(width: 44, height: 44)
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(nextTrack.displayTitle)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(1)
-                                        Text(nextTrack.artistName)
-                                            .font(.footnote)
-                                            .foregroundStyle(Color.white.opacity(0.65))
-                                            .lineLimit(1)
-                                    }
-
-                                    Spacer(minLength: 8)
-
-                                    Menu {
-                                        Button {
-                                            player.jumpToQueueIndex(realIndex)
-                                        } label: {
-                                            Label("Включить сейчас", systemImage: "play.fill")
-                                        }
-                                        Button(role: .destructive) {
-                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                                                player.removeFromQueue(at: realIndex)
-                                            }
-                                        } label: {
-                                            Label("Убрать из очереди", systemImage: "trash")
-                                        }
-                                    } label: {
-                                        Image(systemName: "line.3.horizontal")
-                                            .font(.system(size: 16, weight: .medium))
-                                            .foregroundStyle(Color.white.opacity(0.38))
-                                            .frame(width: 30, height: 36)
-                                            .contentShape(Rectangle())
-                                    }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(nextTrack.displayTitle)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Text(nextTrack.artistName)
+                                        .font(.footnote)
+                                        .foregroundStyle(Color.white.opacity(0.65))
+                                        .lineLimit(1)
                                 }
-                                .padding(.horizontal, 24)
-                                .contentShape(Rectangle())
+
+                                Spacer(minLength: 8)
+
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.38))
+                                    .frame(width: 28, height: 34)
                             }
-                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98, response: 0.22, dampingFraction: 0.80))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98, response: 0.22, dampingFraction: 0.80))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparatorTint(Color.white.opacity(0.10))
+                        .listRowInsets(EdgeInsets(top: 6, leading: 24, bottom: 6, trailing: 20))
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                                    player.removeFromQueue(at: realIndex)
+                                }
+                            } label: {
+                                Label("Удалить", systemImage: "trash")
+                            }
                         }
                     }
-                    .padding(.vertical, 4)
+                    .onMove { source, destination in
+                        player.moveQueueItems(from: source, to: destination)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
                 .mask(verticalScrollFadeMask)
             }
         }
@@ -1042,64 +1070,19 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - Эластичный ползунок громкости с плавной анимацией аппаратных кнопок iPhone
-
-    private var elasticVolumeRow: some View {
-        let isHighlighted = volumeController.isUserDragging || volumeController.isHardwareButtonPulsing
-
-        return HStack(spacing: 12) {
-            Image(systemName: "speaker.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(isHighlighted ? Color.white : Color.white.opacity(0.55))
-                .symbolEffect(.bounce, value: minSpeakerBounce)
-                .scaleEffect(isHighlighted ? 1.10 : 1.0)
-                .animation(.interactiveSpring(response: 0.26, dampingFraction: 0.74), value: isHighlighted)
-
-            ElasticBarSlider(
-                value: Binding(
-                    get: { Double(volumeController.volume) },
-                    set: { volumeController.setSystemVolume(Float($0)) }
-                ),
-                range: 0...1,
-                fillColor: .white,
-                trackColor: Color.white.opacity(0.24),
-                restHeight: 7,
-                activeHeight: 12,
-                externalExpanded: volumeController.isHardwareButtonPulsing,
-                externalExpandedHeight: 10,
-                externalOvershoot: volumeController.hardwareEdgeOvershoot,
-                onEditingChanged: { dragging in
-                    volumeController.isUserDragging = dragging
-                },
-                onEdgeBounce: { isMax in
-                    if isMax { maxSpeakerBounce += 1 } else { minSpeakerBounce += 1 }
-                }
-            )
-            .animation(.interactiveSpring(response: 0.30, dampingFraction: 0.78), value: volumeController.volume)
-
-            Image(systemName: "speaker.wave.3.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(isHighlighted ? Color.white : Color.white.opacity(0.55))
-                .symbolEffect(.bounce, value: maxSpeakerBounce)
-                .scaleEffect(isHighlighted ? 1.10 : 1.0)
-                .animation(.interactiveSpring(response: 0.26, dampingFraction: 0.74), value: isHighlighted)
-        }
-        .onChange(of: volumeController.hardwareEdgeBounceTick) { _, _ in
-            if volumeController.hardwareEdgeOvershoot < 0 {
-                minSpeakerBounce += 1
-            } else if volumeController.hardwareEdgeOvershoot > 0 {
-                maxSpeakerBounce += 1
-            }
-        }
-    }
-
     // MARK: - Нижний ряд из 3 кнопок (Текст/Комментарии | AirPlay + имя аудиовыхода | Очередь)
 
     private var bottomUtilityRow: some View {
         HStack(alignment: .top) {
             Button {
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                    centerMode = (centerMode == .lyricsAndComments) ? .artwork : .lyricsAndComments
+                    if centerMode == .lyricsAndComments {
+                        centerMode = .artwork
+                    } else {
+                        // Всегда открываем вкладку «Текст» по умолчанию
+                        lyricsTab = .lyrics
+                        centerMode = .lyricsAndComments
+                    }
                 }
             } label: {
                 Image(systemName: centerMode == .lyricsAndComments ? "quote.bubble.fill" : "quote.bubble")
@@ -1243,6 +1226,7 @@ private struct PlayerScrubberContainer: View {
 
     private func handleEditingChanged(_ editing: Bool) {
         if editing {
+            scrubFraction = ticker.progressFraction
             isScrubbing = true
             AudioPlayerManager.shared.beginScrubbing()
         } else {
@@ -1298,12 +1282,12 @@ private struct LyricsKaraokeContentView: View {
                                 AudioPlayerManager.shared.seek(to: line.time)
                             } label: {
                                 Text(line.text)
-                                    .font(.title2.weight(.bold))
+                                    .font(.system(size: 24, weight: .bold))
                                     .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.42))
                                     .multilineTextAlignment(.leading)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
-                                    .blur(radius: isActive ? 0 : 1.4)
+                                    .blur(radius: isActive ? 0 : 1.3)
                                     .animation(.spring(response: 0.36, dampingFraction: 0.82), value: isActive)
                             }
                             .buttonStyle(.plain)
@@ -1474,94 +1458,6 @@ private struct AnimatedMeshPlayerBackground: View {
                 )
             }
             .animation(.easeInOut(duration: 0.8), value: palette)
-        }
-    }
-}
-
-// MARK: - Контроллер системной громкости с плавной реакцией на физические кнопки iPhone
-
-@MainActor
-final class SystemVolumeController: ObservableObject {
-    @Published var volume: Float = AVAudioSession.sharedInstance().outputVolume
-    @Published var isHardwareButtonPulsing: Bool = false
-    @Published var hardwareEdgeOvershoot: CGFloat = 0
-    @Published var hardwareEdgeBounceTick: Int = 0
-
-    var isUserDragging: Bool = false
-    weak var systemSlider: UISlider?
-
-    private var cancellable: AnyCancellable?
-    private var pulseResetTask: Task<Void, Never>?
-
-    init() {
-        cancellable = AVAudioSession.sharedInstance()
-            .publisher(for: \.outputVolume)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] newVolume in
-                guard let self else { return }
-                self.volume = newVolume
-                if !self.isUserDragging {
-                    self.triggerHardwareButtonPulse(newVolume: newVolume)
-                }
-            }
-    }
-
-    func setSystemVolume(_ value: Float) {
-        let clamped = min(1.0, max(0.0, value))
-        volume = clamped
-        systemSlider?.setValue(clamped, animated: false)
-        systemSlider?.sendActions(for: .valueChanged)
-    }
-
-    private func triggerHardwareButtonPulse(newVolume: Float) {
-        pulseResetTask?.cancel()
-        withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.74)) {
-            isHardwareButtonPulsing = true
-            if newVolume <= 0.005 {
-                hardwareEdgeOvershoot = -5.0
-                hardwareEdgeBounceTick += 1
-            } else if newVolume >= 0.995 {
-                hardwareEdgeOvershoot = 5.0
-                hardwareEdgeBounceTick += 1
-            } else {
-                hardwareEdgeOvershoot = 0
-            }
-        }
-
-        pulseResetTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            if !Task.isCancelled {
-                await MainActor.run {
-                    withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.78)) {
-                        self?.isHardwareButtonPulsing = false
-                        self?.hardwareEdgeOvershoot = 0
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct HiddenSystemVolumeBridge: UIViewRepresentable {
-    let controller: SystemVolumeController
-
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-        view.alpha = 0.01
-        if let slider = view.subviews.first(where: { $0 is UISlider }) as? UISlider {
-            Task { @MainActor in
-                controller.systemSlider = slider
-            }
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {
-        if controller.systemSlider == nil,
-           let slider = uiView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-            Task { @MainActor in
-                controller.systemSlider = slider
-            }
         }
     }
 }

@@ -80,7 +80,7 @@ struct LibraryView: View {
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Медиатека")
-        .navigationBarTitleDisplayMode(.large)
+        .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -102,11 +102,11 @@ struct LibraryView: View {
     }
 
     private func libraryCategoryRow(icon: String, title: String, countText: String?) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 20, weight: .medium))
+                .font(.system(size: 22, weight: .regular))
                 .foregroundStyle(theme.accentColor)
-                .frame(width: 26)
+                .frame(width: 32, alignment: .center)
 
             Text(title)
                 .font(.system(size: 20, weight: .regular))

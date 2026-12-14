@@ -112,6 +112,12 @@ struct MiniPlayerBar: View {
         .padding(.horizontal, isInline ? 10 : 14)
         .padding(.vertical, isInline ? 4 : 6)
         .frame(maxWidth: .infinity)
+        .background {
+            Capsule()
+                .fill(Color(.systemBackground).opacity(isInline ? 0.34 : 0.48))
+        }
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
         .contentShape(Capsule())
         .onTapGesture {
             guard hasTrack else { return }

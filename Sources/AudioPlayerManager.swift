@@ -355,6 +355,7 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var activeStreamBadge: String = ""
     @Published var playbackError: String?
     @Published var statusToastMessage: String?
+    @Published var statusToastIcon: String?
 
     var currentTime: TimeInterval {
         get { progressTicker.currentTime }
@@ -489,6 +490,24 @@ final class AudioPlayerManager: ObservableObject {
     private var isScrubbing: Bool = false
     private var masterFadeMultiplier: Float = 1.0
 
+    // Блокировка отскока перемотки (Snap-Back Lock)
+    private var pendingSeekTime: Double? = nil
+    private var seekLockUntil: Date = .distantPast
+
+    // Устойчивость AVAudioEngine и восстановление сессии
+    private var wasPlayingBeforeInterruption: Bool = false
+    private var restoredSeekOffset: TimeInterval? = nil
+    private var hasLoadedCurrentTrackStream: Bool = false
+
+    private struct SavedPlaybackState: Codable {
+        let queue: [SCTrack]
+        let currentIndex: Int
+        let currentTime: TimeInterval
+        let duration: TimeInterval
+        let isShuffleEnabled: Bool
+        let repeatModeRaw: String
+    }
+
     private var activeDeck: AVAudioPlayerNode { activeDeckIndex == 0 ? deckA : deckB }
     private var inactiveDeck: AVAudioPlayerNode { activeDeckIndex == 0 ? deckB : deckA }
     private var activePitchNode: AVAudioUnitTimePitch { activeDeckIndex == 0 ? pitchA : pitchB }
@@ -533,6 +552,7 @@ final class AudioPlayerManager: ObservableObject {
         observeAudioNotifications()
         attachPeriodicTimeObservers()
         refreshOutputRouteName()
+        restorePlaybackState()
     }
 
     // MARK: - Настройка AVAudioEngine (без нормализации и компрессии!)
@@ -728,17 +748,20 @@ final class AudioPlayerManager: ObservableObject {
         return parts.joined(separator: " • ")
     }
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, icon: String? = nil) {
         toastClearTask?.cancel()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            statusToastIcon = icon
             statusToastMessage = message
         }
         toastClearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
             if !Task.isCancelled {
                 await MainActor.run {
                     withAnimation(.easeOut(duration: 0.25)) {
                         self?.statusToastMessage = nil
+                        self?.statusToastIcon = nil
                     }
                 }
             }
@@ -852,7 +875,21 @@ final class AudioPlayerManager: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         applySpeedAndPitchSettings()
 
+        // Если трек был восстановлен после перезапуска приложения — загружаем поток с сохранённого таймкода
+        if !hasLoadedCurrentTrackStream {
+            let startOffset = restoredSeekOffset ?? currentTime
+            restoredSeekOffset = nil
+            startLoadingCurrentTrack(initialSeekSeconds: startOffset)
+            return
+        }
+
         if isUsingDSPEngine {
+            if !audioEngine.isRunning, let file = activeAudioFile {
+                reconfigureAndRestartDSPEngine(resumeAt: pendingSeekTime ?? currentTime, shouldPlay: true)
+                isPlaying = true
+                updateNowPlayingInfo()
+                return
+            }
             guard ensureEngineRunning() else { return }
             if !activeDeck.isPlaying {
                 if activeAudioFile != nil && currentTime >= max(0.5, duration - 0.1) {
@@ -877,6 +914,7 @@ final class AudioPlayerManager: ObservableObject {
         }
         isPlaying = false
         updateNowPlayingInfo()
+        savePlaybackState()
     }
 
     func playNextTrack(autoTriggered: Bool = false) {
@@ -959,6 +997,7 @@ final class AudioPlayerManager: ObservableObject {
         var upcoming = Array(queue[baseOffset...])
         upcoming.move(fromOffsets: source, toOffset: destination)
         queue.replaceSubrange(baseOffset..<queue.count, with: upcoming)
+        savePlaybackState()
     }
 
     func insertNextInQueue(_ track: SCTrack) {
@@ -969,7 +1008,8 @@ final class AudioPlayerManager: ObservableObject {
         let targetIndex = min(queue.count, currentIndex + 1)
         queue.insert(track, at: targetIndex)
         originalUnshuffledQueue.append(track)
-        showToast("Будет играть следующим")
+        savePlaybackState()
+        showToast("Будет играть следующим", icon: "text.line.first.and.arrowtriangle.forward")
     }
 
     func appendToQueue(_ track: SCTrack) {
@@ -979,7 +1019,8 @@ final class AudioPlayerManager: ObservableObject {
         }
         queue.append(track)
         originalUnshuffledQueue.append(track)
-        showToast("Добавлено в очередь")
+        savePlaybackState()
+        showToast("Добавлено в очередь", icon: "text.append")
     }
 
     func removeFromQueue(at index: Int) {
@@ -988,9 +1029,10 @@ final class AudioPlayerManager: ObservableObject {
         if index < currentIndex {
             currentIndex -= 1
         }
+        savePlaybackState()
     }
 
-    // MARK: - Перемотка, Шаффл, Повтор, Скорость, Таймер сна с плавным затуханием 5 сек
+    // MARK: - Перемотка (с защитой от двойного отскока), Шаффл, Повтор, Скорость, Таймер сна
 
     func beginScrubbing() {
         isScrubbing = true
@@ -998,18 +1040,36 @@ final class AudioPlayerManager: ObservableObject {
 
     func updateScrubPreview(fraction: Double) {
         guard duration > 0 else { return }
-        currentTime = min(duration, max(0, duration * fraction))
+        let target = min(duration, max(0, duration * fraction))
+        currentTime = target
     }
 
     func endScrubbing(atFraction fraction: Double) {
-        let target = duration * min(1.0, max(0.0, fraction))
+        let target = max(0, min(duration, duration * min(1.0, max(0.0, fraction))))
+        // Жёстко фиксируем целевое время ДО снятия isScrubbing — полностью убирает snap-back!
+        pendingSeekTime = target
+        seekLockUntil = Date().addingTimeInterval(0.9)
+        currentTime = target
         isScrubbing = false
         seek(to: target)
     }
 
     func seek(to seconds: TimeInterval) {
-        let clamped = max(0, min(seconds, max(duration, seconds)))
+        let upper = duration > 0 ? duration : max(0, seconds)
+        let clamped = max(0, min(seconds, upper))
+
+        // Ставим блокировку тиков старого буфера до фактического завершения перемотки
+        pendingSeekTime = clamped
+        seekLockUntil = Date().addingTimeInterval(0.9)
         currentTime = clamped
+
+        // Если трек ещё не подгружен после холодного восстановления — запоминаем позицию
+        if !hasLoadedCurrentTrackStream {
+            restoredSeekOffset = clamped
+            updateNowPlayingInfo()
+            savePlaybackState()
+            return
+        }
 
         if isUsingDSPEngine, let file = activeAudioFile {
             let wasPlaying = isPlaying
@@ -1017,12 +1077,17 @@ final class AudioPlayerManager: ObservableObject {
             updateNowPlayingInfo()
         } else {
             let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
-            avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
                 Task { @MainActor in
-                    self?.updateNowPlayingInfo()
+                    guard let self else { return }
+                    if finished, let pending = self.pendingSeekTime, abs(pending - clamped) < 0.05 {
+                        self.currentTime = clamped
+                    }
+                    self.updateNowPlayingInfo()
                 }
             }
         }
+        savePlaybackState()
     }
 
     func toggleShuffle() {
@@ -1127,7 +1192,7 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Загрузка трека (Офлайн-кэш -> DSP AVAudioEngine / Мгновенный AVPlayer + автокэш + автопропуск 0.3с)
 
-    private func startLoadingCurrentTrack() {
+    private func startLoadingCurrentTrack(initialSeekSeconds: TimeInterval = 0) {
         guard queue.indices.contains(currentIndex) else { return }
         let track = queue[currentIndex]
 
@@ -1140,13 +1205,24 @@ final class AudioPlayerManager: ObservableObject {
         currentTrack = track
         currentLocalAudioURL = nil
         playbackError = nil
-        currentTime = 0
+        hasLoadedCurrentTrackStream = true
+        restoredSeekOffset = nil
+        if initialSeekSeconds > 0.5 {
+            pendingSeekTime = initialSeekSeconds
+            seekLockUntil = Date().addingTimeInterval(1.5)
+            currentTime = initialSeekSeconds
+        } else {
+            pendingSeekTime = nil
+            seekLockUntil = .distantPast
+            currentTime = 0
+        }
         duration = max(1, track.durationSeconds)
         isBuffering = true
         activeStreamBadge = ""
 
         loadArtworkAndPalette(for: track)
         updateNowPlayingInfo()
+        savePlaybackState()
 
         // Быстрая проверка на geo-block / preview-only без лишнего сетевого ожидания (пропуск за 0.3с)
         if track.isBlockedInRegion || (track.isPreviewOnly && queue.count > 1) {
@@ -1164,7 +1240,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.currentLocalAudioURL = offlineURL
                     self.activeStreamBadge = "ОФЛАЙН"
                     self.consecutiveSkippedTracks = 0
-                    self.startLocalFilePlayback(url: offlineURL, fallbackDuration: track.durationSeconds)
+                    self.startLocalFilePlayback(url: offlineURL, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
                     return
                 }
 
@@ -1173,7 +1249,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.currentLocalAudioURL = tempURL
                     self.activeStreamBadge = "AAC"
                     self.consecutiveSkippedTracks = 0
-                    self.startLocalFilePlayback(url: tempURL, fallbackDuration: track.durationSeconds)
+                    self.startLocalFilePlayback(url: tempURL, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
                     return
                 }
 
@@ -1195,7 +1271,7 @@ final class AudioPlayerManager: ObservableObject {
                         )
                         if Task.isCancelled { return }
                         self.currentLocalAudioURL = localURL
-                        self.startLocalFilePlayback(url: localURL, fallbackDuration: track.durationSeconds)
+                        self.startLocalFilePlayback(url: localURL, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
                         return
                     } catch {
                         if Task.isCancelled { return }
@@ -1217,7 +1293,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
 
                 if Task.isCancelled { return }
-                self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: track.durationSeconds)
+                self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
 
                 // Фоновая буферизация для автокэша и бесшовного переключения на EQ
                 self.backgroundCacheTask = Task { [weak self] in
@@ -1295,7 +1371,7 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Воспроизведение через AVAudioEngine (6-band EQ, Preamp +12dB, TimePitch, Crossfade)
 
-    private func startLocalFilePlayback(url: URL, fallbackDuration: TimeInterval) {
+    private func startLocalFilePlayback(url: URL, fallbackDuration: TimeInterval, initialSeekSeconds: TimeInterval = 0) {
         let expectedTrackID = currentTrack?.id
         Task { [weak self] in
             // Открываем AVAudioFile строго вне MainActor, чтобы не блокировать 120Hz анимацию открытия плеера
@@ -1311,13 +1387,14 @@ final class AudioPlayerManager: ObservableObject {
                 self.duration = (fileDuration.isFinite && fileDuration > 0) ? fileDuration : max(1, fallbackDuration)
                 self.isBuffering = false
 
-                self.startFileOnActiveDeck(file: file, fromSeconds: 0, shouldPlay: true)
+                let startAt = min(max(0, initialSeekSeconds), max(0, self.duration - 0.5))
+                self.startFileOnActiveDeck(file: file, fromSeconds: startAt, shouldPlay: true)
                 self.isPlaying = true
                 self.updateNowPlayingInfo()
             } else {
                 // Если AVAudioFile не смог открыть (например, OGG Opus), запускаем через AVPlayer
                 let asset = AVURLAsset(url: url)
-                self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: fallbackDuration)
+                self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: fallbackDuration, initialSeekSeconds: initialSeekSeconds)
             }
         }
     }
@@ -1563,7 +1640,7 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Fallback AVPlayer
 
-    private func prepareAndPlayAVPlayer(asset: AVURLAsset, fallbackDuration: TimeInterval) {
+    private func prepareAndPlayAVPlayer(asset: AVURLAsset, fallbackDuration: TimeInterval, initialSeekSeconds: TimeInterval = 0) {
         isUsingDSPEngine = false
         if let token = itemEndObserver {
             NotificationCenter.default.removeObserver(token)
@@ -1586,6 +1663,12 @@ final class AudioPlayerManager: ObservableObject {
                         self.duration = itemSeconds
                     } else if fallbackDuration > 0 {
                         self.duration = fallbackDuration
+                    }
+                    if initialSeekSeconds > 0.5 && initialSeekSeconds < self.duration - 0.5 {
+                        let cmTime = CMTime(seconds: initialSeekSeconds, preferredTimescale: 600)
+                        self.avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                            Task { @MainActor in self?.updateNowPlayingInfo() }
+                        }
                     }
                     self.updateNowPlayingInfo()
                 case .failed:
@@ -1680,21 +1763,42 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private func applyObservedPlaybackTime(_ secs: Double) {
+        guard secs.isFinite && secs >= 0 else { return }
+
+        // Защита от отскока (Snap-Back): игнорируем старые тики буфера, пока позиция не сойдётся в ±0.6с от цели или не выйдет таймаут
+        if let pending = pendingSeekTime {
+            if abs(secs - pending) <= 0.6 {
+                pendingSeekTime = nil
+                seekLockUntil = .distantPast
+                currentTime = secs
+            } else if Date() >= seekLockUntil {
+                pendingSeekTime = nil
+                seekLockUntil = .distantPast
+                currentTime = secs
+            } else {
+                // Держим целевое время жёстко в UI
+                currentTime = pending
+                return
+            }
+        } else {
+            currentTime = secs
+        }
+
+        checkEndOfTrackSleepFade()
+        checkAndTriggerCrossfadeIfNeeded()
+    }
+
     private func attachPeriodicTimeObservers() {
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
         avPlayerTimeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self, !self.isUsingDSPEngine, !self.isScrubbing else { return }
-                let secs = time.seconds
-                if secs.isFinite && secs >= 0 {
-                    self.currentTime = secs
-                    self.checkEndOfTrackSleepFade()
-                    self.checkAndTriggerCrossfadeIfNeeded()
-                }
+                self.applyObservedPlaybackTime(time.seconds)
             }
         }
 
-        dspTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+        dspTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self,
                       self.isUsingDSPEngine,
@@ -1707,9 +1811,7 @@ final class AudioPlayerManager: ObservableObject {
                     let sampleRate = max(1.0, file.processingFormat.sampleRate)
                     let currentFrame = self.segmentStartFrame + playerTime.sampleTime
                     let secs = max(0, min(self.duration, Double(currentFrame) / sampleRate))
-                    self.currentTime = secs
-                    self.checkEndOfTrackSleepFade()
-                    self.checkAndTriggerCrossfadeIfNeeded()
+                    self.applyObservedPlaybackTime(secs)
                 }
             }
         }
@@ -1769,6 +1871,135 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    // MARK: - Безопасная переконфигурация AVAudioEngine (AirPlay / uxplay-windows / Bluetooth / Interruptions)
+
+    private func reconfigureAndRestartDSPEngine(resumeAt seconds: TimeInterval, shouldPlay: Bool) {
+        guard isEngineConfigured else { return }
+
+        scheduleGeneration += 1
+        deckA.stop()
+        deckB.stop()
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+
+        // Пересобираем граф подключений под новый аппаратный формат/частоту дискретизации (44.1 / 48 кГц)
+        audioEngine.disconnectNodeInput(pitchA)
+        audioEngine.disconnectNodeInput(pitchB)
+        audioEngine.disconnectNodeInput(crossfadeMixer)
+        audioEngine.disconnectNodeInput(eqUnit)
+        audioEngine.disconnectNodeInput(audioEngine.mainMixerNode)
+
+        let activeFormat = activeAudioFile?.processingFormat
+        let formatA = (activeDeckIndex == 0) ? activeFormat : nil
+        let formatB = (activeDeckIndex == 1) ? activeFormat : nil
+
+        audioEngine.connect(deckA, to: pitchA, format: formatA)
+        audioEngine.connect(pitchA, to: crossfadeMixer, format: nil)
+        audioEngine.connect(deckB, to: pitchB, format: formatB)
+        audioEngine.connect(pitchB, to: crossfadeMixer, format: nil)
+        audioEngine.connect(crossfadeMixer, to: eqUnit, format: nil)
+        audioEngine.connect(eqUnit, to: audioEngine.mainMixerNode, format: nil)
+
+        audioEngine.mainMixerNode.outputVolume = masterFadeMultiplier
+        applyEQSettings()
+        applySpeedAndPitchSettings()
+
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            audioEngine.prepare()
+            try audioEngine.start()
+        } catch {
+            // Если аппаратный выход ещё перестраивается — повторная попытка через 0.35 сек
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard let self, self.isUsingDSPEngine, let file = self.activeAudioFile else { return }
+                if !self.audioEngine.isRunning {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    self.audioEngine.prepare()
+                    try? self.audioEngine.start()
+                }
+                if self.audioEngine.isRunning {
+                    self.startFileOnActiveDeck(file: file, fromSeconds: seconds, shouldPlay: shouldPlay)
+                    self.updateNowPlayingInfo()
+                }
+            }
+            return
+        }
+
+        if let file = activeAudioFile {
+            pendingSeekTime = seconds
+            seekLockUntil = Date().addingTimeInterval(0.9)
+            currentTime = seconds
+            startFileOnActiveDeck(file: file, fromSeconds: seconds, shouldPlay: shouldPlay)
+        }
+        updateNowPlayingInfo()
+    }
+
+    // MARK: - State Restoration (сохранение и восстановление трека, очереди и таймкода)
+
+    private var playbackStateFileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("SCMusicState", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("playback_state.json")
+    }
+
+    func savePlaybackState() {
+        guard !queue.isEmpty, queue.indices.contains(currentIndex) else { return }
+
+        // Сохраняем окно до 80 треков вокруг текущего, чтобы JSON был лёгким и быстрым
+        let maxWindow = 80
+        let startIdx = max(0, currentIndex - 15)
+        let endIdx = min(queue.count, startIdx + maxWindow)
+        let slicedQueue = Array(queue[startIdx..<endIdx])
+        let adjustedIndex = currentIndex - startIdx
+
+        let state = SavedPlaybackState(
+            queue: slicedQueue,
+            currentIndex: adjustedIndex,
+            currentTime: pendingSeekTime ?? currentTime,
+            duration: duration,
+            isShuffleEnabled: isShuffleEnabled,
+            repeatModeRaw: repeatMode.rawValue
+        )
+        let targetURL = playbackStateFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(state) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
+        }
+    }
+
+    private func restorePlaybackState() {
+        let targetURL = playbackStateFileURL
+        guard let data = try? Data(contentsOf: targetURL),
+              let state = try? JSONDecoder().decode(SavedPlaybackState.self, from: data),
+              !state.queue.isEmpty,
+              state.queue.indices.contains(state.currentIndex) else { return }
+
+        queue = state.queue
+        originalUnshuffledQueue = state.queue
+        currentIndex = state.currentIndex
+        currentTrack = state.queue[state.currentIndex]
+        isShuffleEnabled = state.isShuffleEnabled
+        repeatMode = RepeatMode(rawValue: state.repeatModeRaw) ?? .off
+
+        let restoredDur = state.duration > 0 ? state.duration : max(1, state.queue[state.currentIndex].durationSeconds)
+        duration = restoredDur
+        let clampedTime = max(0, min(state.currentTime, max(0, restoredDur - 0.5)))
+        currentTime = clampedTime
+        restoredSeekOffset = clampedTime
+        hasLoadedCurrentTrackStream = false
+        isPlaying = false
+
+        if let track = currentTrack {
+            loadArtworkAndPalette(for: track)
+        }
+        updateNowPlayingInfo()
+    }
+
     private func observeAudioNotifications() {
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -1780,15 +2011,34 @@ final class AudioPlayerManager: ObservableObject {
                   let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
 
             Task { @MainActor in
+                guard let self else { return }
                 switch type {
                 case .began:
-                    self?.pause()
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.pause()
                 case .ended:
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    let shouldResume: Bool
                     if let optValue = info[AVAudioSessionInterruptionOptionKey] as? UInt {
                         let options = AVAudioSession.InterruptionOptions(rawValue: optValue)
-                        if options.contains(.shouldResume) {
-                            self?.resume()
+                        shouldResume = options.contains(.shouldResume)
+                    } else {
+                        shouldResume = false
+                    }
+                    if shouldResume && self.wasPlayingBeforeInterruption {
+                        self.wasPlayingBeforeInterruption = false
+                        if self.isUsingDSPEngine && !self.audioEngine.isRunning {
+                            self.reconfigureAndRestartDSPEngine(
+                                resumeAt: self.pendingSeekTime ?? self.currentTime,
+                                shouldPlay: true
+                            )
+                            self.isPlaying = true
+                            self.updateNowPlayingInfo()
+                        } else {
+                            self.resume()
                         }
+                    } else {
+                        self.wasPlayingBeforeInterruption = false
                     }
                 @unknown default:
                     break
@@ -1805,9 +2055,16 @@ final class AudioPlayerManager: ObservableObject {
             let reason = reasonValue.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
 
             Task { @MainActor in
-                self?.refreshOutputRouteName()
+                guard let self else { return }
+                self.refreshOutputRouteName()
                 if reason == .oldDeviceUnavailable {
-                    self?.pause()
+                    self.pause()
+                } else if self.isUsingDSPEngine && self.activeAudioFile != nil {
+                    let shouldKeepPlaying = self.isPlaying
+                    let resumeAt = self.pendingSeekTime ?? self.currentTime
+                    if !self.audioEngine.isRunning || reason == .newDeviceAvailable || reason == .routeConfigurationChange || reason == .override {
+                        self.reconfigureAndRestartDSPEngine(resumeAt: resumeAt, shouldPlay: shouldKeepPlaying)
+                    }
                 }
             }
         }
@@ -1820,26 +2077,42 @@ final class AudioPlayerManager: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshOutputRouteName()
-                if self.isUsingDSPEngine, let file = self.activeAudioFile {
+                if self.isUsingDSPEngine, self.activeAudioFile != nil {
                     let wasPlaying = self.isPlaying
-                    let resumeAt = self.currentTime
-                    self.startFileOnActiveDeck(file: file, fromSeconds: resumeAt, shouldPlay: wasPlaying)
+                    let resumeAt = self.pendingSeekTime ?? self.currentTime
+                    self.reconfigureAndRestartDSPEngine(resumeAt: resumeAt, shouldPlay: wasPlaying)
+                }
+            }
+        }
+
+        // Сохраняем состояние воспроизведения при сворачивании или закрытии приложения
+        for name in [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.willTerminateNotification
+        ] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.savePlaybackState()
                 }
             }
         }
     }
 
     private func updateNowPlayingInfo() {
+        let center = MPNowPlayingInfoCenter.default()
         guard let track = currentTrack else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            center.nowPlayingInfo = nil
+            center.playbackState = .stopped
             return
         }
 
+        let effectiveElapsed = pendingSeekTime ?? currentTime
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.displayTitle,
             MPMediaItemPropertyArtist: track.artistName,
             MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: effectiveElapsed,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? speedPreset.rawValue : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: speedPreset.rawValue
         ]
@@ -1853,6 +2126,7 @@ final class AudioPlayerManager: ObservableObject {
             info[MPMediaItemPropertyArtwork] = artwork
         }
 
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
     }
 }

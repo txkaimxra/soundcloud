@@ -104,10 +104,20 @@ struct MainTabView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(100)
             }
+
+            // Глобальный стеклянный ToastOverlay (1.8 сек, хаптик) для всех вкладок
+            if !isFullPlayerPresented, pendingClipboardURL == nil, let toast = player.statusToastMessage {
+                ToastOverlayView(message: toast, icon: player.statusToastIcon)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(95)
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 checkClipboardForSoundCloudLink()
+            } else if newPhase == .background || newPhase == .inactive {
+                player.savePlaybackState()
             }
         }
         .task {
@@ -352,7 +362,14 @@ struct TrackRowView: View {
             .tint(.indigo)
 
             Button {
-                Task { try? await api.toggleLike(for: track) }
+                let willLike = !isLiked
+                Task {
+                    try? await api.toggleLike(for: track)
+                    player.showToast(
+                        willLike ? "Добавлено в любимые" : "Удалено из любимых",
+                        icon: willLike ? "heart.fill" : "heart.slash"
+                    )
+                }
             } label: {
                 Label(isLiked ? "Убрать лайк" : "Любимое", systemImage: isLiked ? "heart.slash.fill" : "heart.fill")
             }
@@ -362,12 +379,16 @@ struct TrackRowView: View {
             if isOffline {
                 Button(role: .destructive) {
                     cache.removeCachedTrack(track.id)
+                    player.showToast("Удалено из кэша", icon: "trash")
                 } label: {
                     Label("Удалить кэш", systemImage: "trash.fill")
                 }
             } else {
                 Button {
-                    Task { try? await cache.downloadTrack(track) }
+                    Task {
+                        try? await cache.downloadTrack(track)
+                        player.showToast("Сохранено офлайн", icon: "arrow.down.circle.fill")
+                    }
                 } label: {
                     Label("Скачать", systemImage: "arrow.down.circle.fill")
                 }
@@ -403,7 +424,14 @@ struct TrackRowView: View {
         Divider()
 
         Button {
-            Task { try? await api.toggleLike(for: track) }
+            let willLike = !isLiked
+            Task {
+                try? await api.toggleLike(for: track)
+                player.showToast(
+                    willLike ? "Добавлено в любимые" : "Удалено из любимых",
+                    icon: willLike ? "heart.fill" : "heart.slash"
+                )
+            }
         } label: {
             Label(
                 isLiked ? "Удалить из «Любимых треков»" : "Добавить в «Любимые треки»",
@@ -415,9 +443,9 @@ struct TrackRowView: View {
             Task {
                 do {
                     try await api.repostTrack(trackID: track.id)
-                    player.showToast("Репост опубликован в поток")
+                    player.showToast("Репост опубликован в поток", icon: "arrow.2.squarepath")
                 } catch {
-                    player.showToast(error.localizedDescription)
+                    player.showToast(error.localizedDescription, icon: "exclamationmark.triangle")
                 }
             }
         } label: {
@@ -448,12 +476,16 @@ struct TrackRowView: View {
         if isOffline {
             Button(role: .destructive) {
                 cache.removeCachedTrack(track.id)
+                player.showToast("Удалено из кэша", icon: "trash")
             } label: {
                 Label("Удалить из скачанного", systemImage: "trash")
             }
         } else {
             Button {
-                Task { try? await cache.downloadTrack(track) }
+                Task {
+                    try? await cache.downloadTrack(track)
+                    player.showToast("Сохранено офлайн", icon: "arrow.down.circle.fill")
+                }
             } label: {
                 Label("Скачать офлайн", systemImage: "arrow.down.circle")
             }
@@ -462,10 +494,35 @@ struct TrackRowView: View {
         if let link = track.permalinkURL {
             Button {
                 UIPasteboard.general.string = link
-                player.showToast("Ссылка скопирована")
+                player.showToast("Ссылка скопирована", icon: "link")
             } label: {
                 Label("Скопировать ссылку", systemImage: "link")
             }
         }
+    }
+}
+
+// MARK: - Глобальный стеклянный тост-оверлей
+
+struct ToastOverlayView: View {
+    let message: String
+    let icon: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            Text(message)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: Capsule())
+        .shadow(color: Color.black.opacity(0.16), radius: 12, y: 5)
+        .allowsHitTesting(false)
     }
 }

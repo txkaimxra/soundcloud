@@ -115,7 +115,7 @@ struct StreamView: View {
         .contentMargins(.bottom, 130, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Поток")
-        .navigationBarTitleDisplayMode(.large)
+        .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
             if api.isAuthenticated {
                 ToolbarItem(placement: .topBarTrailing) {

@@ -56,7 +56,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Упаковка Payload/*.app в SCMusic.ipa
+      - name: Проверка иконок, Info.plist и упаковка Payload/*.app в SCMusic.ipa
         run: |
           rm -rf Payload SCMusic.ipa
           mkdir -p Payload
@@ -65,9 +65,43 @@ jobs:
             echo "Ошибка: бандл $APP_PATH не найден"
             exit 1
           fi
-          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist" || true
-          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist" || true
+
           cp -R "$APP_PATH" Payload/
+          DEST_APP="Payload/SCMusic.app"
+          PLIST="$DEST_APP/Info.plist"
+
+          # Гарантируем наличие плоских PNG иконок рядом с Assets.car для GBox / AltStore / SideStore
+          if [ ! -f "$DEST_APP/AppIcon60x60@2x.png" ]; then
+            cp "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-120.png" "$DEST_APP/AppIcon60x60@2x.png"
+          fi
+          if [ ! -f "$DEST_APP/AppIcon60x60@3x.png" ]; then
+            cp "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-180.png" "$DEST_APP/AppIcon60x60@3x.png"
+          fi
+
+          # Гарантируем CFBundleIconName и CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIconName AppIcon" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$PLIST"
+
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$PLIST" >/dev/null 2>&1 || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIcons dict" "$PLIST"
+
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon" "$PLIST" >/dev/null 2>&1 || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon dict" "$PLIST"
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName AppIcon" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName string AppIcon" "$PLIST"
+
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles:0 string AppIcon60x60" "$PLIST"
+
+          echo "=== Проверка бандла и иконок ==="
+          ls -la "$DEST_APP/Assets.car" "$DEST_APP"/AppIcon*.png
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIconName" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$PLIST" || true
+
           zip -qry SCMusic.ipa Payload
           ls -lh SCMusic.ipa
 

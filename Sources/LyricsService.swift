@@ -178,6 +178,22 @@ actor LyricsService {
             }
         }
 
+        // Дополнительный поиск только по очищенному названию трека (если на SoundCloud в авторе указан фан-аккаунт/перезалив)
+        if !title.isEmpty && title.lowercased() != fullQuery.lowercased(),
+           let titleOnly = await fetchLRCLIBSearch(
+               query: title,
+               duration: durationSeconds,
+               strictDurationTolerance: durationSeconds > 15 ? 12.0 : nil,
+               session: session
+           ) {
+            if titleOnly.isSynced {
+                return titleOnly
+            }
+            if plainFallback == nil {
+                plainFallback = titleOnly
+            }
+        }
+
         // ШАГ 2: Фоллбэк на Genius (поиск + парсинг data-lyrics-container="true")
         if let geniusLyrics = await fetchGeniusLyrics(query: fullQuery, session: session) {
             return geniusLyrics
@@ -228,6 +244,7 @@ actor LyricsService {
     private func fetchLRCLIBSearch(
         query: String,
         duration: TimeInterval,
+        strictDurationTolerance: TimeInterval? = nil,
         session: URLSession
     ) async -> CachedLyrics? {
         var comps = URLComponents(string: "https://lrclib.net/api/search")
@@ -235,7 +252,7 @@ actor LyricsService {
         guard let url = comps?.url else { return nil }
 
         var req = URLRequest(url: url)
-        req.setValue("SCMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("SoundCloudPlus-iOS/1.1", forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -244,8 +261,20 @@ actor LyricsService {
             return nil
         }
 
+        let candidates: [LRCLIBRecord]
+        if let tol = strictDurationTolerance, duration > 15 {
+            let filtered = records.filter { rec in
+                guard let d = rec.duration else { return false }
+                return abs(d - duration) <= tol
+            }
+            candidates = filtered
+        } else {
+            candidates = records
+        }
+        guard !candidates.isEmpty else { return nil }
+
         // Приоритет записям с syncedLyrics и ближайшей длительностью
-        let sorted = records.sorted { a, b in
+        let sorted = candidates.sorted { a, b in
             let aHasSync = !(a.syncedLyrics ?? "").isEmpty
             let bHasSync = !(b.syncedLyrics ?? "").isEmpty
             if aHasSync != bHasSync { return aHasSync }
@@ -337,6 +366,8 @@ actor LyricsService {
 
         var req = URLRequest(url: searchURL)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
 
         guard let (data, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
