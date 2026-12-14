@@ -465,6 +465,7 @@ final class AudioPlayerManager: ObservableObject {
     private var segmentStartFrame: AVAudioFramePosition = 0
     private var scheduleGeneration: Int = 0
     private var isUsingDSPEngine: Bool = false
+    private var isUsingYouTubeEmbed: Bool = false
     private var isEngineConfigured: Bool = false
 
     private let avPlayer = AVPlayer()
@@ -548,11 +549,45 @@ final class AudioPlayerManager: ObservableObject {
 
         configureAudioSession()
         configureDSPEngine()
+        configureYouTubeEmbedBridge()
         configureRemoteCommands()
         observeAudioNotifications()
         attachPeriodicTimeObservers()
         refreshOutputRouteName()
         restorePlaybackState()
+    }
+
+    // MARK: - Двусторонний мост с резервным плеером YouTube IFrame API (WKWebView)
+
+    private func configureYouTubeEmbedBridge() {
+        let yt = YouTubeEmbedPlayer.shared
+
+        yt.onTimeUpdate = { [weak self] current, dur in
+            guard let self, self.isUsingYouTubeEmbed, !self.isScrubbing else { return }
+            if dur > 1 && abs(self.duration - dur) > 0.5 {
+                self.duration = dur
+                self.updateNowPlayingInfo()
+            }
+            self.applyObservedPlaybackTime(current)
+        }
+
+        yt.onStateChange = { [weak self] playing, buffering in
+            guard let self, self.isUsingYouTubeEmbed else { return }
+            self.isPlaying = playing
+            self.isBuffering = buffering
+            self.updateNowPlayingInfo()
+        }
+
+        yt.onEnded = { [weak self] in
+            guard let self, self.isUsingYouTubeEmbed else { return }
+            self.playNextTrack(autoTriggered: true)
+        }
+
+        yt.onUnplayableError = { [weak self] in
+            guard let self, self.isUsingYouTubeEmbed else { return }
+            self.isUsingYouTubeEmbed = false
+            self.handleLoadFailure(error: SoundCloudAPIError.drmProtectedTrack)
+        }
     }
 
     // MARK: - Настройка AVAudioEngine (без нормализации и компрессии!)
@@ -690,7 +725,9 @@ final class AudioPlayerManager: ObservableObject {
 
         // Для AVPlayer fallback также синхронизируем алгоритм pitch
         avPlayer.currentItem?.audioTimePitchAlgorithm = pitchShiftsWithSpeed ? .varispeed : .timeDomain
-        if !isUsingDSPEngine && isPlaying {
+        if isUsingYouTubeEmbed {
+            YouTubeEmbedPlayer.shared.setPlaybackRate(speedPreset.rawValue)
+        } else if !isUsingDSPEngine && isPlaying {
             avPlayer.rate = rate
         }
     }
@@ -699,6 +736,7 @@ final class AudioPlayerManager: ObservableObject {
     /// бесшовно переводим текущий трек на AVAudioEngine в той же секунде.
     private func promoteToDSPEngineIfNeeded() {
         guard !isUsingDSPEngine,
+              !isUsingYouTubeEmbed,
               needsDSPEngineImmediately,
               let track = currentTrack else { return }
 
@@ -742,7 +780,7 @@ final class AudioPlayerManager: ObservableObject {
         if let speedBadge = speedPreset.playerBadge {
             parts.append(speedBadge)
         }
-        if isEQEnabled || preampGainDB > 0.1 {
+        if !isUsingYouTubeEmbed && (isEQEnabled || preampGainDB > 0.1) {
             parts.append("EQ")
         }
         return parts.joined(separator: " • ")
@@ -883,6 +921,13 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
 
+        if isUsingYouTubeEmbed {
+            YouTubeEmbedPlayer.shared.play()
+            isPlaying = true
+            updateNowPlayingInfo()
+            return
+        }
+
         if isUsingDSPEngine {
             if !audioEngine.isRunning, let file = activeAudioFile {
                 reconfigureAndRestartDSPEngine(resumeAt: pendingSeekTime ?? currentTime, shouldPlay: true)
@@ -906,7 +951,9 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func pause() {
-        if isUsingDSPEngine {
+        if isUsingYouTubeEmbed {
+            YouTubeEmbedPlayer.shared.pause()
+        } else if isUsingDSPEngine {
             deckA.pause()
             deckB.pause()
         } else {
@@ -1071,7 +1118,10 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        if isUsingDSPEngine, let file = activeAudioFile {
+        if isUsingYouTubeEmbed {
+            YouTubeEmbedPlayer.shared.seek(to: clamped)
+            updateNowPlayingInfo()
+        } else if isUsingDSPEngine, let file = activeAudioFile {
             let wasPlaying = isPlaying
             startFileOnActiveDeck(file: file, fromSeconds: clamped, shouldPlay: wasPlaying)
             updateNowPlayingInfo()
@@ -1185,7 +1235,9 @@ final class AudioPlayerManager: ObservableObject {
     private func setMasterFadeVolume(_ level: Float) {
         masterFadeMultiplier = level
         audioEngine.mainMixerNode.outputVolume = level
-        if !isUsingDSPEngine {
+        if isUsingYouTubeEmbed {
+            YouTubeEmbedPlayer.shared.setVolume(normalized: level)
+        } else if !isUsingDSPEngine {
             avPlayer.volume = level
         }
     }
@@ -1216,20 +1268,14 @@ final class AudioPlayerManager: ObservableObject {
             seekLockUntil = .distantPast
             currentTime = 0
         }
-        duration = max(1, track.durationSeconds)
+        let resolvedTrackDuration = max(1, track.realTrackDurationSeconds > 0 ? track.realTrackDurationSeconds : track.durationSeconds)
+        duration = resolvedTrackDuration
         isBuffering = true
         activeStreamBadge = ""
 
         loadArtworkAndPalette(for: track)
         updateNowPlayingInfo()
         savePlaybackState()
-
-        // Быстрая проверка на geo-block / preview-only без лишнего сетевого ожидания (пропуск за 0.3с)
-        if track.isBlockedInRegion || (track.isPreviewOnly && queue.count > 1) {
-            let err: SoundCloudAPIError = track.isBlockedInRegion ? .trackBlockedInRegion : .previewOnlyTrack
-            handleLoadFailure(error: err)
-            return
-        }
 
         loadTrackTask = Task { [weak self] in
             guard let self else { return }
@@ -1240,7 +1286,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.currentLocalAudioURL = offlineURL
                     self.activeStreamBadge = "ОФЛАЙН"
                     self.consecutiveSkippedTracks = 0
-                    self.startLocalFilePlayback(url: offlineURL, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
+                    self.startLocalFilePlayback(url: offlineURL, fallbackDuration: resolvedTrackDuration, initialSeekSeconds: initialSeekSeconds)
                     return
                 }
 
@@ -1249,11 +1295,11 @@ final class AudioPlayerManager: ObservableObject {
                     self.currentLocalAudioURL = tempURL
                     self.activeStreamBadge = "AAC"
                     self.consecutiveSkippedTracks = 0
-                    self.startLocalFilePlayback(url: tempURL, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
+                    self.startLocalFilePlayback(url: tempURL, fallbackDuration: resolvedTrackDuration, initialSeekSeconds: initialSeekSeconds)
                     return
                 }
 
-                // 2. Резолвим лучший доступный поток
+                // 2. Резолвим лучший совместимый поток (включая поиск открытой hls/progressive версии на SoundCloud)
                 let resolved = try await SoundCloudAPI.shared.resolveBestStream(
                     for: track,
                     quality: ThemeManager.shared.qualityPreference
@@ -1271,7 +1317,7 @@ final class AudioPlayerManager: ObservableObject {
                         )
                         if Task.isCancelled { return }
                         self.currentLocalAudioURL = localURL
-                        self.startLocalFilePlayback(url: localURL, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
+                        self.startLocalFilePlayback(url: localURL, fallbackDuration: resolvedTrackDuration, initialSeekSeconds: initialSeekSeconds)
                         return
                     } catch {
                         if Task.isCancelled { return }
@@ -1293,7 +1339,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
 
                 if Task.isCancelled { return }
-                self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: track.durationSeconds, initialSeekSeconds: initialSeekSeconds)
+                self.prepareAndPlayAVPlayer(asset: asset, fallbackDuration: resolvedTrackDuration, initialSeekSeconds: initialSeekSeconds)
 
                 // Фоновая буферизация для автокэша и бесшовного переключения на EQ
                 self.backgroundCacheTask = Task { [weak self] in
@@ -1306,7 +1352,7 @@ final class AudioPlayerManager: ObservableObject {
                         await MainActor.run {
                             guard self.currentTrack?.id == track.id else { return }
                             self.currentLocalAudioURL = localURL
-                            if self.needsDSPEngineImmediately && !self.isUsingDSPEngine {
+                            if self.needsDSPEngineImmediately && !self.isUsingDSPEngine && !self.isUsingYouTubeEmbed {
                                 self.handoffAVPlayerToDSPEngine(
                                     localURL: localURL,
                                     atSeconds: self.currentTime,
@@ -1318,6 +1364,30 @@ final class AudioPlayerManager: ObservableObject {
                 }
             } catch {
                 if Task.isCancelled { return }
+
+                // 5. Резервный плеер YouTube IFrame API (WKWebView) для официальных релизов / Topic-каналов, когда нет открытого HLS на SC
+                if let scErr = error as? SoundCloudAPIError, scErr.isSkippableTrackError {
+                    let ytVideoIDs = await YouTubeEmbedPlayer.shared.searchOfficialAudioVideoIDs(for: track)
+                    if Task.isCancelled || self.currentTrack?.id != track.id { return }
+                    if !ytVideoIDs.isEmpty {
+                        self.isUsingYouTubeEmbed = true
+                        self.isUsingDSPEngine = false
+                        self.activeStreamBadge = "YT Official"
+                        self.playbackError = nil
+                        self.isBuffering = true
+                        self.isPlaying = true
+                        self.consecutiveSkippedTracks = 0
+                        self.showToast("Источник: YT Official", icon: "play.rectangle.fill")
+                        YouTubeEmbedPlayer.shared.playCandidates(
+                            ytVideoIDs,
+                            startSeconds: initialSeekSeconds,
+                            playbackRate: self.speedPreset.rawValue
+                        )
+                        self.updateNowPlayingInfo()
+                        return
+                    }
+                }
+
                 self.handleLoadFailure(error: error)
             }
         }
@@ -1357,6 +1427,12 @@ final class AudioPlayerManager: ObservableObject {
 
     private func stopAllPlaybackEngines() {
         scheduleGeneration += 1
+        if isUsingYouTubeEmbed {
+            isUsingYouTubeEmbed = false
+            YouTubeEmbedPlayer.shared.stop()
+        } else {
+            YouTubeEmbedPlayer.shared.stop()
+        }
         deckA.stop()
         deckB.stop()
         activeAudioFile = nil
@@ -1462,6 +1538,7 @@ final class AudioPlayerManager: ObservableObject {
     private func checkAndTriggerCrossfadeIfNeeded() {
         let fadeSec = crossfadeDuration.rawValue
         guard fadeSec > 0,
+              !isUsingYouTubeEmbed,
               isPlaying,
               !isCrossfading,
               !isScrubbing,

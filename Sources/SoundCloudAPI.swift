@@ -707,14 +707,28 @@ final class SoundCloudAPI: ObservableObject {
         }
     }
 
-    // MARK: - Выбор максимального качества потока (приоритет Go+ HQ AAC 256 / Progressive MP3 / AAC 160 + обработка 404 и DRM)
+    // MARK: - Выбор совместимого потока (стандартные hls / progressive + поиск совместимой версии на SoundCloud)
+
+    private static func isStandardCompatibleTranscoding(_ t: SCTranscoding) -> Bool {
+        let proto = (t.format?.protocol ?? "").lowercased()
+        let url = (t.url ?? "").lowercased()
+        guard !proto.contains("encrypted"), !url.contains("encrypted") else {
+            return false
+        }
+        return proto == "hls" || proto == "progressive"
+    }
 
     func resolveBestStream(
         for track: SCTrack,
         quality: AudioQualityPreference,
-        allowTrackRefreshOn404: Bool = true
+        allowTrackRefreshOn404: Bool = true,
+        allowAlternateSearch: Bool = true
     ) async throws -> ResolvedAudioStream {
         if track.isBlockedInRegion {
+            if allowAlternateSearch,
+               let alternate = await findCompatibleSoundCloudStream(for: track, quality: quality) {
+                return alternate
+            }
             throw SoundCloudAPIError.trackBlockedInRegion
         }
 
@@ -729,31 +743,42 @@ final class SoundCloudAPI: ObservableObject {
             } catch SoundCloudAPIError.notFound(_) {
                 throw SoundCloudAPIError.streamNotFound404
             } catch {
+                if allowAlternateSearch,
+                   let alternate = await findCompatibleSoundCloudStream(for: track, quality: quality) {
+                    return alternate
+                }
                 throw SoundCloudAPIError.noPlayableStream
             }
         }
 
         let allTranscodings = workingTrack.media?.transcodings ?? []
         guard !allTranscodings.isEmpty else {
+            if allowAlternateSearch,
+               let alternate = await findCompatibleSoundCloudStream(for: workingTrack, quality: quality) {
+                return alternate
+            }
             throw SoundCloudAPIError.noPlayableStream
         }
 
-        func isEncrypted(_ t: SCTranscoding) -> Bool {
-            let proto = (t.format?.protocol ?? "").lowercased()
-            let url = (t.url ?? "").lowercased()
-            return proto.contains("encrypted") || url.contains("encrypted")
-        }
-
-        let clearTranscodings = allTranscodings.filter { !isEncrypted($0) }
-        guard !clearTranscodings.isEmpty else {
+        // Выбираем только стандартные совместимые контейнеры (format.protocol == "hls" или "progressive")
+        let compatibleTranscodings = allTranscodings.filter { Self.isStandardCompatibleTranscoding($0) }
+        guard !compatibleTranscodings.isEmpty else {
+            if allowAlternateSearch,
+               let alternate = await findCompatibleSoundCloudStream(for: workingTrack, quality: quality) {
+                return alternate
+            }
             throw SoundCloudAPIError.drmProtectedTrack
         }
 
-        let fullStreams = clearTranscodings.filter { $0.snipped != true }
-        if fullStreams.isEmpty && (workingTrack.isPreviewOnly || clearTranscodings.allSatisfy({ $0.snipped == true })) {
+        let fullStreams = compatibleTranscodings.filter { $0.snipped != true }
+        if fullStreams.isEmpty && (workingTrack.isPreviewOnly || compatibleTranscodings.allSatisfy({ $0.snipped == true })) {
+            if allowAlternateSearch,
+               let alternate = await findCompatibleSoundCloudStream(for: workingTrack, quality: quality) {
+                return alternate
+            }
             throw SoundCloudAPIError.previewOnlyTrack
         }
-        let pool = fullStreams.isEmpty ? clearTranscodings : fullStreams
+        let pool = fullStreams.isEmpty ? compatibleTranscodings : fullStreams
 
         func score(_ t: SCTranscoding) -> Int {
             let proto = (t.format?.protocol ?? "").lowercased()
@@ -762,23 +787,20 @@ final class SoundCloudAPI: ObservableObject {
 
             switch quality {
             case .high256AAC:
-                // Максимальное качество: Go+ 256 AAC -> Progressive MP3 -> AAC 160 -> SQ -> ABR -> 96
                 if qual == "hq" || preset.contains("256") { return 100 }
                 if proto == "progressive" { return 90 }
                 if preset.contains("aac_160") { return 85 }
-                if qual == "sq" && !preset.contains("abr") { return 75 }
+                if qual == "sq" && !preset.contains("abr") && !preset.contains("opus") { return 78 }
                 if preset.contains("abr") { return 65 }
                 return 50
             case .auto:
-                // Баланс: AAC 256 Go+ -> AAC 160 -> Progressive MP3 -> SQ -> ABR -> 96
                 if qual == "hq" || preset.contains("256") { return 98 }
                 if preset.contains("aac_160") { return 92 }
                 if proto == "progressive" { return 88 }
-                if qual == "sq" && !preset.contains("abr") { return 80 }
+                if qual == "sq" && !preset.contains("abr") && !preset.contains("opus") { return 82 }
                 if preset.contains("abr") { return 72 }
                 return 55
             case .economy64Opus:
-                // Экономия трафика: 64 Opus -> AAC 96 / LQ -> ABR -> SQ -> Progressive
                 if preset.contains("opus") { return 100 }
                 if preset.contains("aac_96") || qual == "lq" { return 92 }
                 if preset.contains("abr") { return 80 }
@@ -848,15 +870,93 @@ final class SoundCloudAPI: ObservableObject {
                 return try await resolveBestStream(
                     for: refreshedTrack,
                     quality: quality,
-                    allowTrackRefreshOn404: false
+                    allowTrackRefreshOn404: false,
+                    allowAlternateSearch: allowAlternateSearch
                 )
             }
+        }
+
+        if allowAlternateSearch,
+           let alternate = await findCompatibleSoundCloudStream(for: workingTrack, quality: quality) {
+            return alternate
         }
 
         if encountered404 {
             throw SoundCloudAPIError.streamNotFound404
         }
         throw lastError ?? SoundCloudAPIError.noPlayableStream
+    }
+
+    /// Ищет на SoundCloud совместимую версию трека со стандартным открытым `hls` / `progressive` и совпадающей длительностью (±6 сек)
+    private func findCompatibleSoundCloudStream(
+        for track: SCTrack,
+        quality: AudioQualityPreference
+    ) async -> ResolvedAudioStream? {
+        let cleaned = LyricsService.cleanTrackQuery(rawTitle: track.displayTitle, rawArtist: track.artistName)
+        let searchQuery = [cleaned.artist, cleaned.title]
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !searchQuery.isEmpty else { return nil }
+
+        guard let candidates = try? await searchTracks(query: searchQuery, limit: 16),
+              !candidates.isEmpty else {
+            return nil
+        }
+
+        let targetDuration = track.realTrackDurationSeconds
+        let artistLower = cleaned.artist.lowercased()
+        let titleLower = cleaned.title.lowercased()
+
+        let compatibleCandidates = candidates.filter { item in
+            guard item.id != track.id,
+                  !item.isBlockedInRegion,
+                  !item.isPreviewOnly else {
+                return false
+            }
+            if targetDuration > 15 {
+                let candidateDur = item.realTrackDurationSeconds
+                guard candidateDur > 15, abs(candidateDur - targetDuration) <= 6.0 else {
+                    return false
+                }
+            }
+            let transcodings = item.media?.transcodings ?? []
+            return transcodings.contains { Self.isStandardCompatibleTranscoding($0) && $0.snipped != true }
+        }
+
+        guard !compatibleCandidates.isEmpty else { return nil }
+
+        let ranked = compatibleCandidates.sorted { a, b in
+            func relevance(_ t: SCTrack) -> Int {
+                var pts = 0
+                let u = t.artistName.lowercased()
+                let ttl = t.displayTitle.lowercased()
+                if !artistLower.isEmpty && (u.contains(artistLower) || artistLower.contains(u)) {
+                    pts += 40
+                }
+                if !titleLower.isEmpty && ttl.contains(titleLower) {
+                    pts += 30
+                }
+                if targetDuration > 15 {
+                    let diff = abs(t.realTrackDurationSeconds - targetDuration)
+                    pts += max(0, 15 - Int(diff * 2))
+                }
+                return pts
+            }
+            return relevance(a) > relevance(b)
+        }
+
+        for candidate in ranked.prefix(3) {
+            if let stream = try? await resolveBestStream(
+                for: candidate,
+                quality: quality,
+                allowTrackRefreshOn404: false,
+                allowAlternateSearch: false
+            ) {
+                return stream
+            }
+        }
+        return nil
     }
 
     // MARK: - Универсальный HTTP-клиент через ProxyURLSessionManager с автообновлением client_id

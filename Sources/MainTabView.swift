@@ -29,6 +29,12 @@ struct MainTabView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
+            // Скрытый хост WKWebView для официального YouTube IFrame Player API (резервный плеер YT Official)
+            YouTubeEmbedHostView()
+                .frame(width: 2, height: 2)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+
             TabView(selection: $selectedTab) {
                 Tab("Главная", systemImage: "house.fill", value: MainTab.home) {
                     NavigationStack {

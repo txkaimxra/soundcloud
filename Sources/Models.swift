@@ -122,8 +122,15 @@ struct SCTrack: Codable, Identifiable, Hashable {
         return max(0, Double(ms) / 1000.0)
     }
 
+    /// Полная длительность релиза (учитывает `full_duration`, когда `duration` урезан до 30 сек у Go+ превью)
+    var realTrackDurationSeconds: TimeInterval {
+        let fullMs = fullDuration ?? 0
+        let durMs = duration ?? 0
+        return max(0, Double(max(fullMs, durMs)) / 1000.0)
+    }
+
     var formattedDuration: String {
-        TimeFormatter.formatSeconds(durationSeconds)
+        TimeFormatter.formatSeconds(realTrackDurationSeconds > 0 ? realTrackDurationSeconds : durationSeconds)
     }
 
     var isPreviewOnly: Bool {
