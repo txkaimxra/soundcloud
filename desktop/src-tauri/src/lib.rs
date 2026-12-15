@@ -135,25 +135,42 @@ async fn toggle_taskbar_mini(app: AppHandle, show: Option<bool>) -> Result<bool,
 
 #[tauri::command]
 fn push_mini_state(
-    mini_state: MiniPlayerState,
+    mut mini_state: MiniPlayerState,
+    app: AppHandle,
     bridge: State<'_, Arc<MiniBridge>>,
 ) -> Result<(), String> {
+    if let Ok(bg) = bridge.taskbar_bg.lock() {
+        mini_state.taskbar_bg = bg.clone();
+    }
     if let Ok(mut guard) = bridge.state.lock() {
         *guard = mini_state;
+    }
+    if let Some(mini_win) = app.get_webview_window("taskbar-mini") {
+        let _ = mini_win.eval("window.__syncMini && window.__syncMini()");
     }
     Ok(())
 }
 
 #[tauri::command]
 fn get_mini_state(bridge: State<'_, Arc<MiniBridge>>) -> Result<MiniPlayerState, String> {
-    let guard = bridge.state.lock().map_err(|e| e.to_string())?;
-    Ok(guard.clone())
+    let mut s = bridge.state.lock().map_err(|e| e.to_string())?.clone();
+    if let Ok(bg) = bridge.taskbar_bg.lock() {
+        s.taskbar_bg = bg.clone();
+    }
+    Ok(s)
 }
 
 #[tauri::command]
-fn send_mini_cmd(cmd: MiniCommand, bridge: State<'_, Arc<MiniBridge>>) -> Result<(), String> {
+fn send_mini_cmd(
+    cmd: MiniCommand,
+    app: AppHandle,
+    bridge: State<'_, Arc<MiniBridge>>,
+) -> Result<(), String> {
     if let Ok(mut guard) = bridge.commands.lock() {
         guard.push(cmd);
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.eval("window.__drainMiniCmds && window.__drainMiniCmds()");
     }
     Ok(())
 }

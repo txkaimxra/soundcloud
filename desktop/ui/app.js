@@ -161,6 +161,7 @@ function broadcastMiniState(overrideProgress = null) {
       is_playing: !!state.isPlaying,
       liked: tr ? state.likedIds.has(tr.id) : false,
       progress: Math.max(0, Math.min(1, progress || 0)),
+      volume: Math.max(0, Math.min(1, state.config?.volume ?? audio.volume ?? 0.85)),
       accent: state.config?.accent_color || "#FA243C",
     },
   }).catch(() => {});
@@ -1424,19 +1425,25 @@ const handleScrubCommit = (frac) => {
 bindElasticSlider(document.getElementById("scrubber-track"), handleScrubInput, handleScrubCommit);
 bindElasticSlider(document.getElementById("np-scrubber-track"), handleScrubInput, handleScrubCommit);
 
-bindElasticSlider(
-  document.getElementById("volume-track"),
-  (frac) => {
-    audio.volume = frac;
-    if (state.playbackMode === "youtube" && ytPlayer) {
-      try { ytPlayer.setVolume(Math.round(frac * 100)); } catch {}
-    }
-    document.getElementById("volume-fill").style.transform = `scaleX(${frac})`;
-  },
-  (frac) => {
-    state.config.volume = frac;
+function setAppVolume(frac, persist = false) {
+  const v = Math.max(0, Math.min(1, frac));
+  audio.volume = v;
+  if (state.config) state.config.volume = v;
+  if (state.playbackMode === "youtube" && ytPlayer) {
+    try { ytPlayer.setVolume(Math.round(v * 100)); } catch {}
+  }
+  const fill = document.getElementById("volume-fill");
+  if (fill) fill.style.transform = `scaleX(${v})`;
+  if (persist && state.config) {
     invoke("save_config", { cfg: state.config }).catch(() => {});
   }
+  broadcastMiniState();
+}
+
+bindElasticSlider(
+  document.getElementById("volume-track"),
+  (frac) => setAppVolume(frac, false),
+  (frac) => setAppVolume(frac, true)
 );
 
 let lastMiniTick = 0;
@@ -1688,24 +1695,41 @@ async function init() {
     }
   });
 
-  // Обработка команд от мини-плеера панели задач через Rust-мост (0 ACL проблем)
-  setInterval(async () => {
-    if (!state.taskbarMiniOpen) return;
+  // Обработка команд от мини-плеера панели задач через Rust-мост (мгновенно даже в свёрнутом окне)
+  let drainingMini = false;
+  let drainPending = false;
+  async function drainMiniCommands() {
+    if (drainingMini) {
+      drainPending = true;
+      return;
+    }
+    drainingMini = true;
     try {
-      const cmds = await invoke("poll_mini_cmds");
-      for (const p of cmds || []) {
-        if (p.cmd === "toggle") togglePlayPause();
-        else if (p.cmd === "next") playNext();
-        else if (p.cmd === "prev") playPrev();
-        else if (p.cmd === "like") document.getElementById("btn-like").click();
-        else if (p.cmd === "seek" && Number.isFinite(p.fraction)) seekToFraction(p.fraction);
-        else if (p.cmd === "closed") {
-          state.taskbarMiniOpen = false;
-          document.getElementById("btn-taskbar-mini").classList.remove("active");
+      do {
+        drainPending = false;
+        const cmds = await invoke("poll_mini_cmds");
+        for (const p of cmds || []) {
+          if (p.cmd === "toggle") togglePlayPause();
+          else if (p.cmd === "next") playNext();
+          else if (p.cmd === "prev") playPrev();
+          else if (p.cmd === "like") document.getElementById("btn-like").click();
+          else if (p.cmd === "seek" && Number.isFinite(p.fraction)) seekToFraction(p.fraction);
+          else if (p.cmd === "volume_live" && Number.isFinite(p.fraction)) setAppVolume(p.fraction, false);
+          else if (p.cmd === "volume" && Number.isFinite(p.fraction)) setAppVolume(p.fraction, true);
+          else if (p.cmd === "closed") {
+            state.taskbarMiniOpen = false;
+            document.getElementById("btn-taskbar-mini").classList.remove("active");
+          }
         }
-      }
-    } catch {}
-  }, 220);
+      } while (drainPending);
+    } catch {} finally {
+      drainingMini = false;
+    }
+  }
+  window.__drainMiniCmds = drainMiniCommands;
+  setInterval(() => {
+    if (state.taskbarMiniOpen) drainMiniCommands();
+  }, 200);
 
   document.getElementById("btn-open-settings").addEventListener("click", openSettingsModal);
   document.getElementById("btn-eq").addEventListener("click", () => {

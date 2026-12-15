@@ -5,15 +5,38 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SoundCloud+ Mini</title>
   <style>
+    :root {
+      --tb-bg: #1c1c1c;
+      --fg: #FFFFFF;
+      --fg-sub: rgba(255, 255, 255, 0.58);
+      --fg-btn: rgba(255, 255, 255, 0.84);
+      --btn-hover: rgba(255, 255, 255, 0.11);
+      --track-bg: rgba(255, 255, 255, 0.16);
+      --track-hover: rgba(255, 255, 255, 0.24);
+      --play-bg: #FFFFFF;
+      --play-fg: #141414;
+      --accent: #FA243C;
+    }
+    body.light-tb {
+      --fg: #141416;
+      --fg-sub: rgba(0, 0, 0, 0.56);
+      --fg-btn: rgba(0, 0, 0, 0.78);
+      --btn-hover: rgba(0, 0, 0, 0.08);
+      --track-bg: rgba(0, 0, 0, 0.15);
+      --track-hover: rgba(0, 0, 0, 0.24);
+      --play-bg: #18181A;
+      --play-fg: #FFFFFF;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
     html, body {
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #101012;
-      color: #F5F5F7;
+      background: var(--tb-bg);
+      color: var(--fg);
       font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
+      transition: background-color 0.22s ease;
     }
     .mini {
       position: relative;
@@ -21,136 +44,238 @@
       height: 100%;
       display: flex;
       align-items: center;
-      gap: 9px;
-      padding: 0 8px 2px 8px;
-      border-left: 1px solid rgba(255,255,255,0.08);
-      border-right: 1px solid rgba(255,255,255,0.08);
+      gap: 8px;
+      padding: 0 8px;
     }
-    .cover {
+
+    .cover-wrap {
       width: 28px;
       height: 28px;
       border-radius: 5px;
-      object-fit: cover;
-      background: rgba(255,255,255,0.08);
+      overflow: hidden;
+      background: var(--btn-hover);
       flex-shrink: 0;
       cursor: pointer;
+      display: grid;
+      place-items: center;
       transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .cover:hover { transform: scale(1.06); }
+    .cover-wrap:hover { transform: scale(1.06); }
+    .cover {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .cover-note {
+      font-size: 13px;
+      color: var(--fg-sub);
+    }
+
     .meta {
       flex: 1;
-      min-width: 0;
+      min-width: 64px;
       cursor: pointer;
       display: flex;
       flex-direction: column;
       justify-content: center;
-      line-height: 1.18;
+      gap: 1px;
     }
     .title {
       font-size: 12px;
       font-weight: 600;
-      color: #FFF;
+      color: var(--fg);
+      line-height: 1.18;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .artist {
       font-size: 10.5px;
-      color: rgba(255,255,255,0.58);
+      color: var(--fg-sub);
+      line-height: 1.15;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+
     .controls {
       display: flex;
       align-items: center;
-      gap: 2px;
+      gap: 1px;
       flex-shrink: 0;
     }
     .btn {
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
       border: none;
       background: transparent;
-      color: rgba(255,255,255,0.82);
+      color: var(--fg-btn);
       display: grid;
       place-items: center;
       cursor: pointer;
-      transition: background 0.12s, color 0.12s, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: background 0.12s, color 0.12s, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s;
     }
-    .btn:hover { background: rgba(255,255,255,0.12); color: #FFF; }
+    .btn:hover { background: var(--btn-hover); color: var(--fg); }
     .btn:active { transform: scale(0.88); }
     .btn.play {
-      width: 28px;
-      height: 28px;
-      background: #FFF;
-      color: #111;
+      width: 26px;
+      height: 26px;
+      margin: 0 2px;
+      background: var(--play-bg);
+      color: var(--play-fg);
     }
-    .btn.play:hover { background: rgba(255,255,255,0.92); color: #000; }
-    .btn.liked { color: var(--accent, #FA243C); }
-    .btn.close { width: 20px; height: 20px; opacity: 0.45; }
-    .btn.close:hover { opacity: 1; }
+    .btn.play:hover { opacity: 0.92; background: var(--play-bg); color: var(--play-fg); }
+    .btn.liked { color: var(--accent); }
+    .btn.liked:hover { color: var(--accent); }
 
+    /* Встроенный регулятор громкости */
+    .vol-group {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+      margin-left: 2px;
+    }
+    .btn.vol-btn {
+      width: 22px;
+      height: 22px;
+    }
+    .vol-hit {
+      width: 54px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+    }
+    .vol-track {
+      width: 100%;
+      height: 3.5px;
+      border-radius: 99px;
+      background: var(--track-bg);
+      overflow: hidden;
+      transition: height 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s;
+    }
+    .vol-group:hover .vol-track,
+    .vol-hit.dragging .vol-track {
+      height: 6px;
+      background: var(--track-hover);
+    }
+    .vol-fill {
+      width: 100%;
+      height: 100%;
+      background: var(--fg);
+      border-radius: 99px;
+      transform-origin: left center;
+      transform: scaleX(0.85);
+      will-change: transform;
+    }
+
+    .btn.close {
+      width: 18px;
+      height: 18px;
+      opacity: 0;
+      margin-left: 1px;
+    }
+    body:hover .btn.close { opacity: 0.42; }
+    body:hover .btn.close:hover { opacity: 1; }
+
+    /* Тонкая капсула прогресса без боковых рамок, чтобы края сливались с панелью задач */
     .prog-hit {
       position: absolute;
-      left: 0;
-      right: 0;
+      left: 8px;
+      right: 8px;
       bottom: 0;
-      height: 10px;
+      height: 8px;
       display: flex;
       align-items: flex-end;
+      padding-bottom: 1px;
       cursor: pointer;
     }
     .prog-track {
       width: 100%;
       height: 2px;
-      background: rgba(255,255,255,0.14);
+      border-radius: 99px;
+      background: transparent;
       overflow: hidden;
-      transition: height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: height 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s;
     }
     body:hover .prog-track,
     .prog-hit.dragging .prog-track {
-      height: 5px;
+      height: 4.5px;
+      background: var(--track-bg);
     }
     .prog-fill {
       height: 100%;
       width: 100%;
-      background: var(--accent, #FFF);
+      border-radius: 99px;
+      background: var(--fg);
+      opacity: 0.78;
       transform-origin: left center;
       transform: scaleX(0);
       will-change: transform;
+      transition: background 0.16s, opacity 0.16s;
+    }
+    body:hover .prog-fill,
+    .prog-hit.dragging .prog-fill {
+      background: var(--accent, var(--fg));
+      opacity: 1;
     }
     .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <div class="mini">
-    <img id="m-cover" class="cover" src="" alt="" title="Открыть SoundCloud+" />
+    <div id="m-cover-wrap" class="cover-wrap" title="Открыть SoundCloud+">
+      <img id="m-cover" class="cover hidden" src="" alt="" />
+      <span id="m-cover-note" class="cover-note">♪</span>
+    </div>
+
     <div id="m-meta" class="meta" title="Открыть SoundCloud+">
       <div id="m-title" class="title">Не исполняется</div>
       <div id="m-artist" class="artist">SoundCloud+</div>
     </div>
+
     <div class="controls">
       <button id="m-like" class="btn" title="Любимый трек">
-        <svg viewBox="0 0 20 20" width="13" height="13"><path d="M10 17.2l-1.2-1.1C4.5 12.2 2 9.9 2 6.8 2 4.4 3.9 2.6 6.2 2.6c1.4 0 2.8.7 3.8 1.8 1-1.1 2.4-1.8 3.8-1.8 2.3 0 4.2 1.8 4.2 4.2 0 3.1-2.5 5.4-6.8 9.3L10 17.2z" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+        <svg viewBox="0 0 20 20" width="12.5" height="12.5"><path d="M10 17.2l-1.2-1.1C4.5 12.2 2 9.9 2 6.8 2 4.4 3.9 2.6 6.2 2.6c1.4 0 2.8.7 3.8 1.8 1-1.1 2.4-1.8 3.8-1.8 2.3 0 4.2 1.8 4.2 4.2 0 3.1-2.5 5.4-6.8 9.3L10 17.2z" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
       </button>
       <button id="m-prev" class="btn" title="Предыдущий">
-        <svg viewBox="0 0 20 20" width="13" height="13"><path d="M4.5 4.5v11M15.5 5.2L7.5 10l8 4.8V5.2z" fill="currentColor"/></svg>
+        <svg viewBox="0 0 20 20" width="12" height="12"><path d="M4.5 4.5h1.6v11H4.5v-11zM15.6 4.8L7.4 10l8.2 5.2V4.8z" fill="currentColor"/></svg>
       </button>
       <button id="m-play" class="btn play" title="Пауза / Воспроизвести">
-        <svg id="m-ico-play" viewBox="0 0 20 20" width="14" height="14"><path d="M6.4 4.2L16 10l-9.6 5.8V4.2z" fill="currentColor"/></svg>
-        <svg id="m-ico-pause" class="hidden" viewBox="0 0 20 20" width="14" height="14"><rect x="5.3" y="4" width="3.4" height="12" rx="1" fill="currentColor"/><rect x="11.3" y="4" width="3.4" height="12" rx="1" fill="currentColor"/></svg>
+        <svg id="m-ico-play" viewBox="0 0 20 20" width="13" height="13"><path d="M6.6 4.3L16 10l-9.4 5.7V4.3z" fill="currentColor"/></svg>
+        <svg id="m-ico-pause" class="hidden" viewBox="0 0 20 20" width="13" height="13"><rect x="5.3" y="4.2" width="3.3" height="11.6" rx="1" fill="currentColor"/><rect x="11.4" y="4.2" width="3.3" height="11.6" rx="1" fill="currentColor"/></svg>
       </button>
       <button id="m-next" class="btn" title="Следующий">
-        <svg viewBox="0 0 20 20" width="13" height="13"><path d="M15.5 4.5v11M4.5 5.2l8 4.8-8 4.8V5.2z" fill="currentColor"/></svg>
-      </button>
-      <button id="m-close" class="btn close" title="Скрыть мини-плеер">
-        <svg viewBox="0 0 12 12" width="9" height="9"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <svg viewBox="0 0 20 20" width="12" height="12"><path d="M13.9 4.5h1.6v11h-1.6v-11zM4.4 4.8L12.6 10l-8.2 5.2V4.8z" fill="currentColor"/></svg>
       </button>
     </div>
 
-    <div id="m-prog" class="prog-hit" title="Перемотать">
+    <div id="m-vol-group" class="vol-group" title="Громкость (колесо мыши или перетаскивание)">
+      <button id="m-vol-btn" class="btn vol-btn" title="Приглушить / Включить звук">
+        <svg id="m-vol-high" viewBox="0 0 20 20" width="13" height="13">
+          <path d="M3.2 7.4h3.1l4.1-3.6v12.4l-4.1-3.6H3.2V7.4z" fill="currentColor"/>
+          <path d="M13 6.8a4.5 4.5 0 010 6.4M15.2 4.6a7.6 7.6 0 010 10.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <svg id="m-vol-mute" class="hidden" viewBox="0 0 20 20" width="13" height="13">
+          <path d="M3.2 7.4h3.1l4.1-3.6v12.4l-4.1-3.6H3.2V7.4z" fill="currentColor"/>
+          <path d="M13.2 7.5l4.4 5M17.6 7.5l-4.4 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <div id="m-vol" class="vol-hit">
+        <div class="vol-track">
+          <div id="m-vol-fill" class="vol-fill"></div>
+        </div>
+      </div>
+    </div>
+
+    <button id="m-close" class="btn close" title="Скрыть из панели задач">
+      <svg viewBox="0 0 12 12" width="8.5" height="8.5"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </button>
+
+    <div id="m-prog" class="prog-hit" title="Перемотать трек">
       <div class="prog-track">
         <div id="m-fill" class="prog-fill"></div>
       </div>
@@ -159,43 +284,86 @@
 
   <script>
     const { invoke } = window.__TAURI__.core;
-    let dragging = false;
+    let seekDragging = false;
+    let volDragging = false;
+    let volLockUntil = 0;
+    let currentVol = 0.85;
+    let lastUnmutedVol = 0.85;
     let lastCover = "";
+    let lastTbBg = "";
+
+    function applyTaskbarBg(hex) {
+      if (!hex || hex === lastTbBg) return;
+      lastTbBg = hex;
+      document.documentElement.style.setProperty("--tb-bg", hex);
+      if (hex.startsWith("#") && hex.length === 7) {
+        const r = parseInt(hex.slice(1, 3), 16);
+        const g = parseInt(hex.slice(3, 5), 16);
+        const b = parseInt(hex.slice(5, 7), 16);
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        document.body.classList.toggle("light-tb", lum > 145);
+      }
+    }
+
+    function renderVolume(v) {
+      const clamped = Math.max(0, Math.min(1, v));
+      currentVol = clamped;
+      if (clamped > 0.02) lastUnmutedVol = clamped;
+      document.getElementById("m-vol-fill").style.transform = `scaleX(${clamped})`;
+      const muted = clamped <= 0.005;
+      document.getElementById("m-vol-high").classList.toggle("hidden", muted);
+      document.getElementById("m-vol-mute").classList.toggle("hidden", !muted);
+      document.getElementById("m-vol-group").title = `Громкость: ${Math.round(clamped * 100)}%`;
+    }
 
     async function syncFromBridge() {
       try {
         const s = await invoke("get_mini_state");
         if (!s) return;
+        if (s.taskbar_bg) applyTaskbarBg(s.taskbar_bg);
         if (s.accent) document.documentElement.style.setProperty("--accent", s.accent);
         document.getElementById("m-title").textContent = s.title || "Не исполняется";
         document.getElementById("m-artist").textContent = s.artist || "SoundCloud+";
+
         const cov = document.getElementById("m-cover");
+        const note = document.getElementById("m-cover-note");
         if (s.cover) {
           if (lastCover !== s.cover) {
             lastCover = s.cover;
             cov.src = s.cover;
           }
-          cov.style.opacity = "1";
+          cov.classList.remove("hidden");
+          note.classList.add("hidden");
         } else {
-          cov.style.opacity = "0.25";
+          cov.classList.add("hidden");
+          note.classList.remove("hidden");
         }
+
         document.getElementById("m-ico-play").classList.toggle("hidden", !!s.is_playing);
         document.getElementById("m-ico-pause").classList.toggle("hidden", !s.is_playing);
+
         const likeBtn = document.getElementById("m-like");
         likeBtn.classList.toggle("liked", !!s.liked);
         likeBtn.querySelector("path").setAttribute("fill", s.liked ? "currentColor" : "none");
-        if (!dragging && Number.isFinite(s.progress)) {
+
+        if (!seekDragging && Number.isFinite(s.progress)) {
           const p = Math.max(0, Math.min(1, s.progress));
           document.getElementById("m-fill").style.transform = `scaleX(${p})`;
         }
+
+        if (!volDragging && performance.now() > volLockUntil && Number.isFinite(s.volume)) {
+          renderVolume(s.volume);
+        }
       } catch {}
     }
+
+    window.__syncMini = syncFromBridge;
 
     const sendCmd = (cmd, fraction = null) =>
       invoke("send_mini_cmd", { cmd: { cmd, fraction } }).catch(() => {});
 
     const focusMain = () => invoke("focus_main_window").catch(() => {});
-    document.getElementById("m-cover").addEventListener("click", focusMain);
+    document.getElementById("m-cover-wrap").addEventListener("click", focusMain);
     document.getElementById("m-meta").addEventListener("click", focusMain);
     document.getElementById("m-play").addEventListener("click", () => sendCmd("toggle"));
     document.getElementById("m-prev").addEventListener("click", () => sendCmd("prev"));
@@ -206,29 +374,79 @@
       sendCmd("closed");
     });
 
+    // Перемотка трека
     const prog = document.getElementById("m-prog");
-    const calc = (x) => {
-      const r = prog.getBoundingClientRect();
-      return Math.max(0, Math.min(1, (x - r.left) / r.width));
+    const calcFrac = (el, x) => {
+      const r = el.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (x - r.left) / Math.max(1, r.width)));
     };
     prog.addEventListener("pointerdown", (e) => {
-      dragging = true;
+      seekDragging = true;
       prog.classList.add("dragging");
       prog.setPointerCapture(e.pointerId);
-      document.getElementById("m-fill").style.transform = `scaleX(${calc(e.clientX)})`;
+      document.getElementById("m-fill").style.transform = `scaleX(${calcFrac(prog, e.clientX)})`;
     });
     prog.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      document.getElementById("m-fill").style.transform = `scaleX(${calc(e.clientX)})`;
+      if (!seekDragging) return;
+      document.getElementById("m-fill").style.transform = `scaleX(${calcFrac(prog, e.clientX)})`;
     });
     prog.addEventListener("pointerup", (e) => {
-      if (!dragging) return;
-      dragging = false;
+      if (!seekDragging) return;
+      seekDragging = false;
       prog.classList.remove("dragging");
-      const frac = calc(e.clientX);
+      const frac = calcFrac(prog, e.clientX);
       document.getElementById("m-fill").style.transform = `scaleX(${frac})`;
       sendCmd("seek", frac);
     });
+
+    // Регулятор громкости (клик, живое перетаскивание, Mute и колесо мыши)
+    const volHit = document.getElementById("m-vol");
+    let lastLiveSent = 0;
+
+    document.getElementById("m-vol-btn").addEventListener("click", () => {
+      const next = currentVol > 0.01 ? 0 : (lastUnmutedVol || 0.85);
+      volLockUntil = performance.now() + 450;
+      renderVolume(next);
+      sendCmd("volume", next);
+    });
+
+    volHit.addEventListener("pointerdown", (e) => {
+      volDragging = true;
+      volHit.classList.add("dragging");
+      volHit.setPointerCapture(e.pointerId);
+      const v = calcFrac(volHit, e.clientX);
+      renderVolume(v);
+      sendCmd("volume_live", v);
+      lastLiveSent = performance.now();
+    });
+    volHit.addEventListener("pointermove", (e) => {
+      if (!volDragging) return;
+      const v = calcFrac(volHit, e.clientX);
+      renderVolume(v);
+      const now = performance.now();
+      if (now - lastLiveSent > 35) {
+        lastLiveSent = now;
+        sendCmd("volume_live", v);
+      }
+    });
+    volHit.addEventListener("pointerup", (e) => {
+      if (!volDragging) return;
+      volDragging = false;
+      volHit.classList.remove("dragging");
+      const v = calcFrac(volHit, e.clientX);
+      volLockUntil = performance.now() + 450;
+      renderVolume(v);
+      sendCmd("volume", v);
+    });
+
+    document.getElementById("m-vol-group").addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 0.05 : -0.05;
+      const next = Math.max(0, Math.min(1, currentVol + step));
+      volLockUntil = performance.now() + 450;
+      renderVolume(next);
+      sendCmd("volume", next);
+    }, { passive: false });
 
     syncFromBridge();
     setInterval(syncFromBridge, 240);
