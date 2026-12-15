@@ -498,13 +498,134 @@ final class SoundCloudAPI: ObservableObject {
         return response.collection
     }
 
-    func fetchArtistTracks(userID: Int, limit: Int = 35) async throws -> [SCTrack] {
+    func fetchArtistTracks(userID: Int, limit: Int = 50) async throws -> [SCTrack] {
         let response: SCCollectionResponse<SCTrack> = try await requestJSON(
             path: "/users/\(userID)/tracks",
             query: [URLQueryItem(name: "limit", value: "\(limit)")],
             requiresAuth: isAuthenticated
         )
         return response.collection
+    }
+
+    // MARK: - Профиль артиста, альбомы, синглы и поиск релиза трека (с быстрым RAM-кэшем)
+
+    struct ArtistProfileData {
+        let user: SCUser
+        let allTracks: [SCTrack]
+        let topTracks: [SCTrack]
+        let albums: [SCPlaylist]
+        let epsAndPlaylists: [SCPlaylist]
+        let singles: [SCTrack]
+        let loadedAt: Date
+    }
+
+    private var artistProfileCache: [Int: ArtistProfileData] = [:]
+
+    func cachedArtistProfile(userID: Int) -> ArtistProfileData? {
+        guard let entry = artistProfileCache[userID] else { return nil }
+        if Date().timeIntervalSince(entry.loadedAt) < 600 {
+            return entry
+        }
+        return nil
+    }
+
+    /// Загружает полную дискографию артиста (профиль, топ-треки, альбомы, EP/синглы, сортировка по дате релиза)
+    func fetchArtistProfile(artist: SCUser, forceRefresh: Bool = false) async -> ArtistProfileData {
+        if !forceRefresh, let cached = cachedArtistProfile(userID: artist.id) {
+            return cached
+        }
+
+        async let userTask: SCUser? = try? requestJSON(
+            path: "/users/\(artist.id)",
+            requiresAuth: isAuthenticated
+        )
+        async let tracksTask: SCCollectionResponse<SCTrack>? = try? requestJSON(
+            path: "/users/\(artist.id)/tracks",
+            query: [URLQueryItem(name: "limit", value: "60")],
+            requiresAuth: isAuthenticated
+        )
+        async let albumsTask: SCCollectionResponse<SCPlaylist>? = try? requestJSON(
+            path: "/users/\(artist.id)/albums",
+            query: [URLQueryItem(name: "limit", value: "40")],
+            requiresAuth: isAuthenticated
+        )
+        async let playlistsTask: SCCollectionResponse<SCPlaylist>? = try? requestJSON(
+            path: "/users/\(artist.id)/playlists_without_albums",
+            query: [URLQueryItem(name: "limit", value: "25")],
+            requiresAuth: isAuthenticated
+        )
+
+        let resolvedUser = await userTask ?? artist
+        let rawTracks = (await tracksTask)?.collection ?? []
+        let rawAlbums = (await albumsTask)?.collection ?? []
+        let rawPlaylists = (await playlistsTask)?.collection ?? []
+
+        // Дедупликация и сортировка по дате релиза (новые сверху)
+        var seenPlaylistIDs = Set<Int>()
+        var fullAlbums: [SCPlaylist] = []
+        var epsAndOthers: [SCPlaylist] = []
+
+        for pl in rawAlbums where seenPlaylistIDs.insert(pl.id).inserted {
+            if pl.isEPOrSingle {
+                epsAndOthers.append(pl)
+            } else {
+                fullAlbums.append(pl)
+            }
+        }
+        for pl in rawPlaylists where seenPlaylistIDs.insert(pl.id).inserted {
+            if pl.isAlbum == true && !pl.isEPOrSingle {
+                fullAlbums.append(pl)
+            } else {
+                epsAndOthers.append(pl)
+            }
+        }
+
+        let dateDescPlaylist: (SCPlaylist, SCPlaylist) -> Bool = { a, b in
+            (a.effectiveReleaseDate ?? .distantPast) > (b.effectiveReleaseDate ?? .distantPast)
+        }
+        fullAlbums.sort(by: dateDescPlaylist)
+        epsAndOthers.sort(by: dateDescPlaylist)
+
+        // Треки, которые уже входят в альбомы (чтобы синглы не дублировали альбомные треки, если есть id)
+        var albumTrackIDs = Set<Int>()
+        for album in fullAlbums {
+            for tr in album.tracks ?? [] {
+                albumTrackIDs.insert(tr.id)
+            }
+        }
+
+        let sortedTracksByDate = rawTracks.sorted {
+            ($0.effectiveReleaseDate ?? .distantPast) > ($1.effectiveReleaseDate ?? .distantPast)
+        }
+        let topTracks = rawTracks.sorted {
+            ($0.playbackCount ?? 0) > ($1.playbackCount ?? 0)
+        }
+        let singles = sortedTracksByDate.filter { !albumTrackIDs.contains($0.id) }
+
+        let data = ArtistProfileData(
+            user: resolvedUser,
+            allTracks: sortedTracksByDate,
+            topTracks: topTracks,
+            albums: fullAlbums,
+            epsAndPlaylists: epsAndOthers,
+            singles: singles.isEmpty ? sortedTracksByDate : singles,
+            loadedAt: Date()
+        )
+        artistProfileCache[artist.id] = data
+        return data
+    }
+
+    /// Ищет родительский альбом/EP артиста, в который входит данный трек (для перехода по тапу на название трека)
+    func findAlbumContaining(track: SCTrack) async -> SCPlaylist? {
+        guard let artist = track.user else { return nil }
+        let profile = await fetchArtistProfile(artist: artist)
+        let candidates = profile.albums + profile.epsAndPlaylists
+        for pl in candidates {
+            if let tracks = pl.tracks, tracks.contains(where: { $0.id == track.id }) {
+                return pl
+            }
+        }
+        return nil
     }
 
     /// Загружает таймкод-комментарии трека (`/tracks/{id}/comments`)

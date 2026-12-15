@@ -7,6 +7,8 @@ struct SCUser: Codable, Identifiable, Hashable {
     let username: String
     let fullName: String?
     let avatarURL: String?
+    let description: String?
+    let permalinkURL: String?
     let followersCount: Int?
     let trackCount: Int?
     let city: String?
@@ -18,11 +20,39 @@ struct SCUser: Codable, Identifiable, Hashable {
         case username
         case fullName = "full_name"
         case avatarURL = "avatar_url"
+        case description
+        case permalinkURL = "permalink_url"
         case followersCount = "followers_count"
         case trackCount = "track_count"
         case city
         case countryCode = "country_code"
         case consumerSubscriptions = "consumer_subscriptions"
+    }
+
+    init(
+        id: Int,
+        username: String,
+        fullName: String? = nil,
+        avatarURL: String? = nil,
+        description: String? = nil,
+        permalinkURL: String? = nil,
+        followersCount: Int? = nil,
+        trackCount: Int? = nil,
+        city: String? = nil,
+        countryCode: String? = nil,
+        consumerSubscriptions: [SCConsumerSubscription]? = nil
+    ) {
+        self.id = id
+        self.username = username
+        self.fullName = fullName
+        self.avatarURL = avatarURL
+        self.description = description
+        self.permalinkURL = permalinkURL
+        self.followersCount = followersCount
+        self.trackCount = trackCount
+        self.city = city
+        self.countryCode = countryCode
+        self.consumerSubscriptions = consumerSubscriptions
     }
 
     var displayName: String {
@@ -73,6 +103,8 @@ struct SCTrack: Codable, Identifiable, Hashable {
     let description: String?
     let genre: String?
     let createdAt: String?
+    let releaseDate: String?
+    let displayDate: String?
     let playbackCount: Int?
     let likesCount: Int?
     let permalinkURL: String?
@@ -92,6 +124,8 @@ struct SCTrack: Codable, Identifiable, Hashable {
         case description
         case genre
         case createdAt = "created_at"
+        case releaseDate = "release_date"
+        case displayDate = "display_date"
         case playbackCount = "playback_count"
         case likesCount = "likes_count"
         case permalinkURL = "permalink_url"
@@ -101,6 +135,59 @@ struct SCTrack: Codable, Identifiable, Hashable {
         case trackAuthorization = "track_authorization"
         case user
         case media
+    }
+
+    init(
+        id: Int,
+        title: String? = nil,
+        duration: Int? = nil,
+        fullDuration: Int? = nil,
+        artworkURL: String? = nil,
+        description: String? = nil,
+        genre: String? = nil,
+        createdAt: String? = nil,
+        releaseDate: String? = nil,
+        displayDate: String? = nil,
+        playbackCount: Int? = nil,
+        likesCount: Int? = nil,
+        permalinkURL: String? = nil,
+        waveformURL: String? = nil,
+        streamable: Bool? = nil,
+        policy: String? = nil,
+        trackAuthorization: String? = nil,
+        user: SCUser? = nil,
+        media: SCMedia? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.duration = duration
+        self.fullDuration = fullDuration
+        self.artworkURL = artworkURL
+        self.description = description
+        self.genre = genre
+        self.createdAt = createdAt
+        self.releaseDate = releaseDate
+        self.displayDate = displayDate
+        self.playbackCount = playbackCount
+        self.likesCount = likesCount
+        self.permalinkURL = permalinkURL
+        self.waveformURL = waveformURL
+        self.streamable = streamable
+        self.policy = policy
+        self.trackAuthorization = trackAuthorization
+        self.user = user
+        self.media = media
+    }
+
+    var effectiveReleaseDate: Date? {
+        TimeFormatter.parseDate(releaseDate)
+            ?? TimeFormatter.parseDate(displayDate)
+            ?? TimeFormatter.parseDate(createdAt)
+    }
+
+    var releaseYearText: String? {
+        guard let date = effectiveReleaseDate else { return nil }
+        return TimeFormatter.yearString(date)
     }
 
     /// Признак того, что объект является полной моделью трека, а не stub-объектом `{ "id": 123 }` из плейлиста
@@ -198,7 +285,12 @@ struct SCPlaylist: Codable, Identifiable, Hashable {
     let trackCount: Int?
     let duration: Int?
     let isAlbum: Bool?
+    let setType: String?
+    let genre: String?
+    let permalinkURL: String?
     let createdAt: String?
+    let releaseDate: String?
+    let displayDate: String?
     let user: SCUser?
     let tracks: [SCTrack]?
 
@@ -210,9 +302,67 @@ struct SCPlaylist: Codable, Identifiable, Hashable {
         case trackCount = "track_count"
         case duration
         case isAlbum = "is_album"
+        case setType = "set_type"
+        case genre
+        case permalinkURL = "permalink_url"
         case createdAt = "created_at"
+        case releaseDate = "release_date"
+        case displayDate = "display_date"
         case user
         case tracks
+    }
+
+    init(
+        id: Int,
+        title: String? = nil,
+        description: String? = nil,
+        artworkURL: String? = nil,
+        trackCount: Int? = nil,
+        duration: Int? = nil,
+        isAlbum: Bool? = nil,
+        setType: String? = nil,
+        genre: String? = nil,
+        permalinkURL: String? = nil,
+        createdAt: String? = nil,
+        releaseDate: String? = nil,
+        displayDate: String? = nil,
+        user: SCUser? = nil,
+        tracks: [SCTrack]? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.artworkURL = artworkURL
+        self.trackCount = trackCount
+        self.duration = duration
+        self.isAlbum = isAlbum
+        self.setType = setType
+        self.genre = genre
+        self.permalinkURL = permalinkURL
+        self.createdAt = createdAt
+        self.releaseDate = releaseDate
+        self.displayDate = displayDate
+        self.user = user
+        self.tracks = tracks
+    }
+
+    var effectiveReleaseDate: Date? {
+        TimeFormatter.parseDate(releaseDate)
+            ?? TimeFormatter.parseDate(displayDate)
+            ?? TimeFormatter.parseDate(createdAt)
+    }
+
+    var releaseYearText: String? {
+        guard let date = effectiveReleaseDate else { return nil }
+        return TimeFormatter.yearString(date)
+    }
+
+    /// Определяет, является ли релиз EP/синглом (≤ 6 треков или set_type == ep/single)
+    var isEPOrSingle: Bool {
+        let kind = (setType ?? "").lowercased()
+        if kind == "ep" || kind == "single" { return true }
+        let count = resolvedTrackCount
+        return count > 0 && count <= 6
     }
 
     var displayTitle: String {
@@ -288,10 +438,7 @@ struct SCComment: Codable, Identifiable, Hashable {
 
     var relativeDateText: String {
         guard let date = TimeFormatter.parseDate(createdAt) else { return "" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
+        return TimeFormatter.relativeDateString(date)
     }
 }
 
@@ -360,10 +507,7 @@ struct SCStreamItem: Identifiable, Hashable {
 
     var relativeDateText: String {
         guard let date = createdAt else { return "" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
+        return TimeFormatter.relativeDateString(date)
     }
 }
 
@@ -431,11 +575,65 @@ enum TimeFormatter {
         return f
     }()
 
+    private static let ruRelativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.unitsStyle = .short
+        return f
+    }()
+
+    private static let ruFullDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMMM yyyy 'г.'"
+        return f
+    }()
+
+    private static let ruShortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMM yyyy"
+        return f
+    }()
+
+    private static let yearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy"
+        return f
+    }()
+
     static func parseDate(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
         return isoFormatter.date(from: raw)
             ?? fallbackISOFormatter.date(from: raw)
             ?? scClassicFormatter.date(from: raw)
+    }
+
+    static func relativeDateString(_ date: Date) -> String {
+        ruRelativeFormatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    static func russianFullDate(_ date: Date) -> String {
+        ruFullDateFormatter.string(from: date)
+    }
+
+    static func russianShortDate(_ date: Date) -> String {
+        ruShortDateFormatter.string(from: date)
+    }
+
+    static func yearString(_ date: Date) -> String {
+        yearFormatter.string(from: date)
+    }
+
+    static func russianDurationSummary(seconds: TimeInterval) -> String {
+        let totalMinutes = max(1, Int((seconds / 60.0).rounded()))
+        let hours = totalMinutes / 60
+        let mins = totalMinutes % 60
+        if hours > 0 {
+            return mins > 0 ? "\(hours) ч. \(mins) мин." : "\(hours) ч."
+        }
+        return "\(mins) мин."
     }
 
     static func formatSeconds(_ seconds: TimeInterval, prefixMinus: Bool = false) -> String {

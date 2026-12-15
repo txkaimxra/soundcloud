@@ -37,6 +37,7 @@ struct FullPlayerView: View {
     @State private var showEqualizerSheet: Bool = false
     @State private var showAudioSourceSheet: Bool = false
     @State private var selectedArtistForSheet: SCUser?
+    @State private var selectedReleaseForSheet: ReleaseDetailTarget?
     @State private var shareSheetItem: ShareSheetItem?
 
     init(
@@ -257,13 +258,22 @@ struct FullPlayerView: View {
         }
         .sheet(item: $selectedArtistForSheet) { artist in
             NavigationStack {
-                PlaylistDetailView(mode: .artist(artist))
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Готово") { selectedArtistForSheet = nil }
-                                .fontWeight(.semibold)
-                        }
-                    }
+                ArtistProfileView(
+                    artist: artist,
+                    showCloseButton: true,
+                    onClose: { selectedArtistForSheet = nil }
+                )
+            }
+            .preferredColorScheme(.dark)
+            .tint(theme.accentColor)
+        }
+        .sheet(item: $selectedReleaseForSheet) { target in
+            NavigationStack {
+                ReleaseDetailView(
+                    target: target,
+                    showCloseButton: true,
+                    onClose: { selectedReleaseForSheet = nil }
+                )
             }
             .preferredColorScheme(theme.themeMode.preferredColorScheme)
             .tint(theme.accentColor)
@@ -509,7 +519,7 @@ struct FullPlayerView: View {
             }
     }
 
-    // MARK: - Компактная шапка (48×48 миниатюра + название + кнопки)
+    // MARK: - Компактная шапка (48×48 миниатюра + кликабельные название и артист + кнопки)
 
     private var compactHeaderRow: some View {
         let track = player.currentTrack
@@ -520,31 +530,44 @@ struct FullPlayerView: View {
                     centerMode = .artwork
                 }
             } label: {
-                HStack(spacing: 12) {
-                    ArtworkImageView(
-                        url: track?.highResArtworkURL,
-                        trackId: track?.id,
-                        cornerRadius: 8
-                    )
-                    .matchedGeometryEffect(id: "playerCover", in: morphNS)
-                    .frame(width: 48, height: 48)
-                    .shadow(color: Color.black.opacity(0.28), radius: 8, y: 4)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track?.displayTitle ?? "Не исполняется")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-
-                        Text(track?.artistName ?? "SoundCloud")
-                            .font(.footnote)
-                            .foregroundStyle(Color.white.opacity(0.70))
-                            .lineLimit(1)
-                    }
-                }
-                .contentShape(Rectangle())
+                ArtworkImageView(
+                    url: track?.highResArtworkURL,
+                    trackId: track?.id,
+                    cornerRadius: 8
+                )
+                .matchedGeometryEffect(id: "playerCover", in: morphNS)
+                .frame(width: 48, height: 48)
+                .shadow(color: Color.black.opacity(0.28), radius: 8, y: 4)
             }
             .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Button {
+                    guard let track else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    selectedReleaseForSheet = .single(track, resolveParentAlbum: true)
+                } label: {
+                    Text(track?.displayTitle ?? "Не исполняется")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .disabled(track == nil)
+
+                Button {
+                    guard let artist = track?.user else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    selectedArtistForSheet = artist
+                } label: {
+                    Text(track?.artistName ?? "SoundCloud")
+                        .font(.footnote)
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .disabled(track?.user == nil)
+            }
 
             Spacer(minLength: 6)
 
@@ -552,23 +575,41 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - Инфо-ряд с бегущей строкой MarqueeText и стеклянными кнопками 32×32
+    // MARK: - Инфо-ряд с кликабельными названием (→ Альбом/Сингл), артистом (→ Профиль) и стеклянными кнопками 32×32
 
     private var titleAndActionsRow: some View {
         let track = player.currentTrack
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                MarqueeText(
-                    text: track?.displayTitle ?? "Не исполняется",
-                    font: .system(size: 22, weight: .bold),
-                    textColor: .white
-                )
+                Button {
+                    guard let track else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    selectedReleaseForSheet = .single(track, resolveParentAlbum: true)
+                } label: {
+                    MarqueeText(
+                        text: track?.displayTitle ?? "Не исполняется",
+                        font: .system(size: 22, weight: .bold),
+                        textColor: .white
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(track == nil)
 
                 HStack(spacing: 6) {
-                    Text(track?.artistName ?? "SoundCloud")
-                        .font(.system(size: 18, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(0.68))
-                        .lineLimit(1)
+                    Button {
+                        guard let artist = track?.user else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        selectedArtistForSheet = artist
+                    } label: {
+                        Text(track?.artistName ?? "SoundCloud")
+                            .font(.system(size: 18, weight: .regular))
+                            .foregroundStyle(Color.white.opacity(0.72))
+                            .lineLimit(1)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(track?.user == nil)
 
                     if let remaining = player.sleepTimerRemainingSeconds {
                         Text("• \(TimeFormatter.formatSeconds(Double(remaining)))")
@@ -1103,10 +1144,12 @@ struct FullPlayerView: View {
         }
     }
 
-    // MARK: - Нижний ряд из 3 кнопок (Текст/Комментарии | AirPlay + имя аудиовыхода | Очередь)
+    // MARK: - Нижний ряд (Текст/Комментарии | Скорость | AirPlay + аудиовыход | Очередь)
 
     private var bottomUtilityRow: some View {
-        HStack(alignment: .top) {
+        let isCustomSpeed = (player.speedPreset != .normal)
+
+        return HStack(alignment: .top) {
             Button {
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
                     if centerMode == .lyricsAndComments {
@@ -1121,7 +1164,7 @@ struct FullPlayerView: View {
                 Image(systemName: centerMode == .lyricsAndComments ? "quote.bubble.fill" : "quote.bubble")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(centerMode == .lyricsAndComments ? Color.white : Color.white.opacity(0.72))
-                    .frame(width: 46, height: 34)
+                    .frame(width: 44, height: 34)
                     .background {
                         if centerMode == .lyricsAndComments {
                             Capsule()
@@ -1134,6 +1177,53 @@ struct FullPlayerView: View {
 
             Spacer()
 
+            // Кнопка скорости прямо на экране плеера (1.0x / 0.8x / 1.25x + Pitch)
+            Menu {
+                ForEach(PlaybackSpeedPreset.allCases) { preset in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        player.speedPreset = preset
+                    } label: {
+                        HStack {
+                            Text(preset.fullTitle)
+                            if player.speedPreset == preset {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.pitchShiftsWithSpeed.toggle()
+                } label: {
+                    HStack {
+                        Text("Изменять тон (Slowed / Sped Up)")
+                        if player.pitchShiftsWithSpeed {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            } label: {
+                Text(player.speedPreset.shortLabel)
+                    .font(.system(size: 14, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isCustomSpeed ? Color.white : Color.white.opacity(0.76))
+                    .frame(minWidth: 46, minHeight: 34)
+                    .padding(.horizontal, 6)
+                    .background {
+                        if isCustomSpeed {
+                            Capsule()
+                                .fill(Color.white.opacity(0.24))
+                                .glassEffect(.clear, in: Capsule())
+                        }
+                    }
+            }
+
+            Spacer()
+
             VStack(spacing: 3) {
                 AirPlayRoutePicker()
                     .frame(width: 36, height: 34)
@@ -1142,7 +1232,7 @@ struct FullPlayerView: View {
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(Color.white.opacity(0.68))
                     .lineLimit(1)
-                    .frame(maxWidth: 160)
+                    .frame(maxWidth: 120)
             }
 
             Spacer()
@@ -1156,7 +1246,7 @@ struct FullPlayerView: View {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(centerMode == .queue ? Color.white : Color.white.opacity(0.72))
-                        .frame(width: 46, height: 34)
+                        .frame(width: 44, height: 34)
                         .background {
                             if centerMode == .queue {
                                 Capsule()

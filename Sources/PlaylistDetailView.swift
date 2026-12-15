@@ -83,6 +83,16 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
+        if case .artist(let artist) = mode {
+            ArtistProfileView(artist: artist)
+        } else if case .playlist(let pl) = mode, pl.isAlbum == true {
+            ReleaseDetailView(target: .album(pl))
+        } else {
+            collectionListBody
+        }
+    }
+
+    private var collectionListBody: some View {
         List {
             // Шапка плейлиста в стиле Apple Music iOS 26
             Section {
