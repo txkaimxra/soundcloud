@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build-ipa:
-    name: Сборка SCMusic.ipa и скриншоты Simulator (macOS + Xcode 26)
+    name: Сборка SCMusic.ipa (macOS + Xcode 26 + XcodeGen)
     runs-on: macos-15-intel
 
     steps:
@@ -35,7 +35,7 @@ jobs:
             sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
           fi
           xcodebuild -version
-          xcodebuild -showsdks | grep iphone || true
+          xcodebuild -showsdks | grep iphoneos || true
 
       - name: Установка XcodeGen
         run: |
@@ -117,169 +117,5 @@ jobs:
         with:
           name: SCMusic.ipa
           path: SCMusic.ipa
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Сборка для iOS Simulator и снятие PNG-скриншотов всех окон (Светлая + Тёмная темы)
-        run: |
-          set -e
-          mkdir -p screenshots
-
-          xcodebuild build \
-            -project SCMusic.xcodeproj \
-            -scheme SCMusic \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -arch x86_64 \
-            ONLY_ACTIVE_ARCH=YES \
-            -derivedDataPath build-sim \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            CODE_SIGNING_ALLOWED=NO
-
-          SIM_APP="build-sim/Build/Products/Debug-iphonesimulator/SCMusic.app"
-          if [ ! -d "$SIM_APP" ]; then
-            echo "Ошибка: Simulator app не найден по пути $SIM_APP"
-            exit 1
-          fi
-
-          # Выбираем iPhone 16 Pro (или ближайший доступный iPhone Pro на свежем iOS runtime)
-          UDID=$(python3 - << 'PY'
-          import json, subprocess, sys
-          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "--json"]).decode())
-          def ver_tuple(r):
-              parts = [int(x) for x in str(r.get("version", "0")).split(".") if x.isdigit()]
-              return tuple(parts) if parts else (0,)
-          runtimes = [r for r in data.get("runtimes", []) if r.get("isAvailable") and "iOS" in r.get("name", "")]
-          runtimes.sort(key=ver_tuple, reverse=True)
-          if not runtimes:
-              sys.exit(1)
-          rt_id = runtimes[0]["identifier"]
-          devs = data.get("devices", {}).get(rt_id, [])
-          preferred_names = ["iPhone 16 Pro", "iPhone 17 Pro", "iPhone 16", "iPhone 17", "iPhone 15 Pro"]
-          chosen = None
-          for pname in preferred_names:
-              for d in devs:
-                  if d.get("isAvailable") and d.get("name") == pname:
-                      chosen = d["udid"]
-                      break
-              if chosen:
-                  break
-          if not chosen:
-              for d in devs:
-                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
-                      chosen = d["udid"]
-                      break
-          if not chosen:
-              dtypes = [dt for dt in data.get("devicetypes", []) if "iPhone 16 Pro" in dt.get("name", "") or "iPhone" in dt.get("name", "")]
-              chosen = subprocess.check_output(["xcrun", "simctl", "create", "SCMusic-iPhone16Pro", dtypes[0]["identifier"], rt_id]).decode().strip()
-          print(chosen)
-          PY
-          )
-
-          echo "Используем iOS Simulator UDID: $UDID"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl status_bar "$UDID" override \
-            --time "09:41" \
-            --batteryState charged \
-            --batteryLevel 100 \
-            --wifiBars 3 \
-            --cellularMode active \
-            --cellularBars 4 || true
-
-          xcrun simctl install "$UDID" "$SIM_APP"
-          xcrun simctl ui "$UDID" appearance light || true
-          sleep 2
-
-          # Скриншот иконки SoundCloud+ на домашнем экране iOS 26
-          xcrun simctl io "$UDID" screenshot "screenshots/00_springboard_icon.png"
-
-          # Прогрев первого холодного запуска Metal/SwiftUI на софтверном рендерере симулятора
-          xcrun simctl launch "$UDID" com.scmusic.app --ui-screenshot-scene "home" --ui-theme "light"
-          sleep 6
-          xcrun simctl terminate "$UDID" com.scmusic.app >/dev/null 2>&1 || true
-          sleep 1.5
-
-          capture_scene() {
-            local SCENE="$1"
-            local THEME="$2"
-            local OUTFILE="$3"
-            local WAIT_SEC="$4"
-
-            xcrun simctl terminate "$UDID" com.scmusic.app >/dev/null 2>&1 || true
-            sleep 1.4
-            xcrun simctl launch "$UDID" com.scmusic.app --ui-screenshot-scene "$SCENE" --ui-theme "$THEME"
-            sleep "$WAIT_SEC"
-            xcrun simctl io "$UDID" screenshot "screenshots/$OUTFILE"
-            echo "Снят скриншот: screenshots/$OUTFILE"
-          }
-
-          # Светлая тема — все 6 основных экранов
-          capture_scene "home"      "light" "01_home.png"          4.5
-          capture_scene "stream"    "light" "02_stream.png"        4.0
-          capture_scene "library"   "light" "03_library.png"       4.0
-          capture_scene "player"    "light" "04_player.png"        4.5
-          capture_scene "lyrics"    "light" "05_lyrics.png"        4.5
-          capture_scene "settings"  "light" "06a_settings.png"     4.2
-          capture_scene "equalizer" "light" "06b_equalizer.png"    4.2
-
-          # Переключаем систему в тёмную тему один раз с паузой, чтобы SpringBoard не мигал чёрным экраном
-          xcrun simctl terminate "$UDID" com.scmusic.app >/dev/null 2>&1 || true
-          xcrun simctl ui "$UDID" appearance dark || true
-          sleep 2.5
-
-          capture_scene "home"      "dark"  "01_home_dark.png"     4.2
-          capture_scene "stream"    "dark"  "02_stream_dark.png"   4.0
-          capture_scene "library"   "dark"  "03_library_dark.png"  4.0
-
-          # Склеиваем Настройки + Эквалайзер рядом в единый 06_settings_eq.png нативным CoreGraphics / AppKit без внешних зависимостей
-          swift - << 'SWIFT'
-          import AppKit
-          import Foundation
-
-          let u1 = URL(fileURLWithPath: "screenshots/06a_settings.png")
-          let u2 = URL(fileURLWithPath: "screenshots/06b_equalizer.png")
-          guard let d1 = try? Data(contentsOf: u1), let rep1 = NSBitmapImageRep(data: d1),
-                let d2 = try? Data(contentsOf: u2), let rep2 = NSBitmapImageRep(data: d2) else {
-              fatalError("Не удалось прочитать исходные PNG 06a/06b")
-          }
-          let gap = 36
-          let w = rep1.pixelsWide + rep2.pixelsWide + gap
-          let h = max(rep1.pixelsHigh, rep2.pixelsHigh)
-          guard let outRep = NSBitmapImageRep(
-              bitmapDataPlanes: nil,
-              pixelsWide: w,
-              pixelsHigh: h,
-              bitsPerSample: 8,
-              samplesPerPixel: 4,
-              hasAlpha: true,
-              isPlanar: false,
-              colorSpaceName: .deviceRGB,
-              bytesPerRow: 0,
-              bitsPerPixel: 0
-          ) else {
-              fatalError("Не удалось создать холст")
-          }
-          NSGraphicsContext.saveGraphicsState()
-          NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: outRep)
-          NSColor(calibratedRed: 0.95, green: 0.95, blue: 0.97, alpha: 1.0).setFill()
-          NSRect(x: 0, y: 0, width: w, height: h).fill()
-          rep1.draw(in: NSRect(x: 0, y: h - rep1.pixelsHigh, width: rep1.pixelsWide, height: rep1.pixelsHigh))
-          rep2.draw(in: NSRect(x: rep1.pixelsWide + gap, y: h - rep2.pixelsHigh, width: rep2.pixelsWide, height: rep2.pixelsHigh))
-          NSGraphicsContext.restoreGraphicsState()
-          if let png = outRep.representation(using: .png, properties: [:]) {
-              try png.write(to: URL(fileURLWithPath: "screenshots/06_settings_eq.png"))
-              print("Собран 06_settings_eq.png: \(w)x\(h)")
-          }
-          SWIFT
-
-          xcrun simctl shutdown "$UDID" || true
-          ls -lh screenshots/
-
-      - name: Загрузка артефакта screenshots
-        uses: actions/upload-artifact@v4
-        with:
-          name: SCMusic-screenshots
-          path: screenshots/*.png
           if-no-files-found: error
           retention-days: 30
