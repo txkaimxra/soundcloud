@@ -10,7 +10,6 @@ enum MainTab: Hashable {
 
 struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorScheme) private var systemScheme
 
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -41,13 +40,6 @@ struct MainTabView: View {
     @State private var resolvedCollectionForSheet: CollectionDetailMode?
 
     @Namespace private var playerNamespace
-    @Namespace private var tabBarNamespace
-
-    private let mainTabs: [(tab: MainTab, title: String, icon: String)] = [
-        (.home, "Главная", "house.fill"),
-        (.stream, "Поток", "dot.radiowaves.left.and.right"),
-        (.library, "Медиатека", "square.stack.fill")
-    ]
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -57,61 +49,40 @@ struct MainTabView: View {
                 .opacity(0.001)
                 .allowsHitTesting(false)
 
-            ZStack(alignment: .bottom) {
-                TabView(selection: $selectedTab) {
+            TabView(selection: $selectedTab) {
+                Tab("Главная", systemImage: "house.fill", value: MainTab.home) {
                     NavigationStack {
                         HomeView(onOpenSettings: { isSettingsPresented = true })
                     }
-                    .tag(MainTab.home)
-                    .toolbar(.hidden, for: .tabBar)
+                }
 
+                Tab("Поток", systemImage: "dot.radiowaves.left.and.right", value: MainTab.stream) {
                     NavigationStack {
                         StreamView(onOpenSettings: { isSettingsPresented = true })
                     }
-                    .tag(MainTab.stream)
-                    .toolbar(.hidden, for: .tabBar)
+                }
 
+                Tab("Медиатека", systemImage: "square.stack.fill", value: MainTab.library) {
                     NavigationStack {
                         LibraryView(onOpenSettings: { isSettingsPresented = true })
                     }
-                    .tag(MainTab.library)
-                    .toolbar(.hidden, for: .tabBar)
+                }
 
+                Tab(value: MainTab.search, role: .search) {
                     NavigationStack {
                         SearchView()
                     }
-                    .tag(MainTab.search)
-                    .toolbar(.hidden, for: .tabBar)
                 }
-
-                // Мягкий короткий градиентный фейд у самой нижней кромки экрана (~34pt, не режет обложки)
-                LinearGradient(
-                    colors: [
-                        Color(.systemBackground).opacity(0.0),
-                        Color(.systemBackground).opacity(0.65)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+            }
+            .tabBarMinimizeBehavior(.onScrollDown)
+            .tabViewBottomAccessory {
+                MiniPlayerBar(
+                    onExpand: {
+                        fullPlayerInitialMode = .artwork
+                        isFullPlayerPresented = true
+                    }
                 )
-                .frame(height: 34)
-                .frame(maxWidth: .infinity)
-                .ignoresSafeArea(edges: .bottom)
-                .allowsHitTesting(false)
-
-                // Плавающий нижний блок Apple Music iOS 26: цельная капсула мини-плеера + разделённый стеклянный таббар
-                VStack(spacing: 8) {
-                    MiniPlayerBar(
-                        onExpand: {
-                            fullPlayerInitialMode = .artwork
-                            isFullPlayerPresented = true
-                        }
-                    )
-                    .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
-
-                    floatingLiquidGlassTabBar
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 4)
+                .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
             }
 
             // Плавающий стеклянный тост «Открыть ссылку SoundCloud» при обнаружении ссылки в буфере обмена
@@ -174,90 +145,6 @@ struct MainTabView: View {
             guard DemoScreenshotSeeder.activeScene == nil else { return }
             try? await api.bootstrapAllData()
             checkClipboardForSoundCloudLink()
-        }
-    }
-
-    // MARK: - Чистый плавающий таббар iOS 26 (один .glassEffect на капсулу вкладок и один на кружок поиска, без радужных бликов)
-
-    private var floatingLiquidGlassTabBar: some View {
-        let isDark = theme.isDark(in: systemScheme)
-        let isSearchSelected = (selectedTab == .search)
-
-        return HStack(spacing: 10) {
-            // Капсула основных вкладок (один чистый .glassEffect без двойного наложения)
-            HStack(spacing: 4) {
-                ForEach(mainTabs, id: \.tab) { item in
-                    let isSelected = (selectedTab == item.tab)
-                    Button {
-                        if selectedTab != item.tab {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                                selectedTab = item.tab
-                            }
-                        }
-                    } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 19, weight: .semibold))
-                            Text(item.title)
-                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(isSelected ? theme.accentColor : Color.primary.opacity(0.76))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(Color.primary.opacity(isDark ? 0.14 : 0.08))
-                                    .matchedGeometryEffect(id: "activeTabHighlight", in: tabBarNamespace)
-                            }
-                        }
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(4)
-            .frame(height: 56)
-            .modifier(SingleTabCapsuleGlassModifier())
-            .clipShape(Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.5)
-            }
-            .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
-
-            // Отдельная круглая стеклянная кнопка «Поиск» справа (как в iOS 26)
-            Button {
-                if selectedTab != .search {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                        selectedTab = .search
-                    }
-                }
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(isSearchSelected ? theme.accentColor : Color.primary.opacity(0.82))
-                    .frame(width: 56, height: 56)
-                    .background {
-                        if isSearchSelected {
-                            Circle()
-                                .fill(Color.primary.opacity(isDark ? 0.14 : 0.08))
-                        }
-                    }
-                    .contentShape(Circle())
-            }
-            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
-            .modifier(SingleSearchCircleGlassModifier())
-            .clipShape(Circle())
-            .overlay {
-                Circle()
-                    .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.5)
-            }
-            .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
-            .accessibilityLabel("Поиск")
         }
     }
 
@@ -365,26 +252,6 @@ struct MainTabView: View {
                 }
             }
             isResolvingClipboardLink = false
-        }
-    }
-}
-
-private struct SingleTabCapsuleGlassModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: Capsule())
-        } else {
-            content.background(.ultraThinMaterial, in: Capsule())
-        }
-    }
-}
-
-private struct SingleSearchCircleGlassModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: Circle())
-        } else {
-            content.background(.ultraThinMaterial, in: Circle())
         }
     }
 }

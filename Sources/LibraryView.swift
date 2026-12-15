@@ -112,7 +112,7 @@ struct LibraryView: View {
                     .padding(.top, 6)
             }
         }
-        .contentMargins(.bottom, 145, for: .scrollContent)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {
@@ -295,7 +295,7 @@ struct AllPlaylistsListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 145, for: .scrollContent)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.visible, for: .navigationBar)
         .navigationTitle("Плейлисты")
@@ -348,7 +348,7 @@ struct FollowedArtistsListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, 145, for: .scrollContent)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.visible, for: .navigationBar)
         .navigationTitle("Артисты")

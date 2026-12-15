@@ -60,7 +60,7 @@ struct HomeView: View {
                 recommendationsSection
             }
         }
-        .contentMargins(.bottom, 145, for: .scrollContent)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {

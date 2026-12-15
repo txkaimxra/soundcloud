@@ -1,9 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// Цельный полупрозрачный мини-плеер Apple Music iOS 26 (Liquid Glass Capsule, 52pt).
-/// Не содержит вложенных прямоугольных подложек; поддерживает горизонтальный свайп для смены трека.
+/// Прозрачное содержимое нативного `.tabViewBottomAccessory` (Apple Music iOS 26).
+/// Не добавляет собственных фонов или `.glassEffect` — стеклянную капсулу и сворачивание
+/// между двумя круглыми кнопками при скролле вниз рисует сама iOS 26.
 struct MiniPlayerBar: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @ObservedObject private var player = AudioPlayerManager.shared
 
     let onExpand: () -> Void
@@ -12,44 +14,47 @@ struct MiniPlayerBar: View {
 
     var body: some View {
         let hasTrack = player.currentTrack != nil
+        let isInline = (placement == .inline)
+        let coverSize: CGFloat = isInline ? 28 : 34
+        let coverRadius: CGFloat = isInline ? 6 : 7
 
-        HStack(spacing: 10) {
-            // Обложка 34×34pt (cornerRadius: 7pt, .continuous)
+        HStack(spacing: isInline ? 8 : 10) {
+            // Обложка трека
             Group {
                 if let track = player.currentTrack {
                     ArtworkImageView(
                         url: track.highResArtworkURL,
                         trackId: track.id,
-                        cornerRadius: 7
+                        cornerRadius: coverRadius
                     )
                 } else {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: coverRadius, style: .continuous)
                             .fill(Color.primary.opacity(0.08))
                         Image(systemName: "music.note")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: isInline ? 12 : 14, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
                 }
             }
-            .frame(width: 34, height: 34)
+            .frame(width: coverSize, height: coverSize)
 
-            // Название трека (14pt .semibold) и артист (13pt .regular .secondary)
+            // Название трека и артист
             if let track = player.currentTrack {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: isInline ? 0 : 1) {
                     Text(track.displayTitle)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: isInline ? 13 : 14, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
                     if let error = player.playbackError {
                         Text(error)
-                            .font(.system(size: 12, weight: .regular))
+                            .font(.system(size: isInline ? 11 : 12, weight: .regular))
                             .foregroundStyle(.red)
                             .lineLimit(1)
                     } else {
                         Text(track.artistName)
-                            .font(.system(size: 13, weight: .regular))
+                            .font(.system(size: isInline ? 11 : 13, weight: .regular))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -57,59 +62,53 @@ struct MiniPlayerBar: View {
                 .offset(x: swipeOffset)
             } else {
                 Text("Не исполняется")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: isInline ? 13 : 14, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
-            // Кнопки play/pause и forward (19pt .semibold)
-            HStack(spacing: 16) {
+            // Кнопки управления (в свёрнутом inline-режиме между двумя кружками — только Play/Pause, как в Apple Music)
+            HStack(spacing: isInline ? 8 : 16) {
                 Button {
                     player.togglePlayPause()
                 } label: {
                     ZStack {
                         if player.isBuffering && hasTrack {
                             ProgressView()
-                                .scaleEffect(0.78)
+                                .scaleEffect(isInline ? 0.70 : 0.78)
                         } else {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 19, weight: .semibold))
+                                .font(.system(size: isInline ? 17 : 19, weight: .semibold))
                                 .foregroundStyle(hasTrack ? Color.primary : Color.secondary.opacity(0.45))
                                 .contentTransition(.symbolEffect(.replace))
                         }
                     }
-                    .frame(width: 28, height: 32)
+                    .frame(width: isInline ? 26 : 28, height: 32)
                     .contentShape(Circle())
                 }
                 .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.86))
                 .disabled(!hasTrack)
 
-                Button {
-                    player.playNextTrack()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(hasTrack ? Color.primary : Color.secondary.opacity(0.45))
-                        .frame(width: 28, height: 32)
-                        .contentShape(Circle())
+                if !isInline {
+                    Button {
+                        player.playNextTrack()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(hasTrack ? Color.primary : Color.secondary.opacity(0.45))
+                            .frame(width: 28, height: 32)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.86))
+                    .disabled(!hasTrack)
                 }
-                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.86))
-                .disabled(!hasTrack)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: 52)
-        .modifier(MiniPlayerLiquidGlassModifier())
-        .clipShape(Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
-        }
-        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 3)
-        .contentShape(Capsule())
+        .padding(.horizontal, isInline ? 10 : 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
         .onTapGesture {
             guard hasTrack else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -145,15 +144,5 @@ struct MiniPlayerBar: View {
                     }
                 }
         )
-    }
-}
-
-private struct MiniPlayerLiquidGlassModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            content.background(.ultraThinMaterial, in: Capsule())
-        }
     }
 }

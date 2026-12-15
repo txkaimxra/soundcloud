@@ -110,7 +110,7 @@ struct SearchView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .contentMargins(.bottom, 145, for: .scrollContent)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: query) { _, newValue in
