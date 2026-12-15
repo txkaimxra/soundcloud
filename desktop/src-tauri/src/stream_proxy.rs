@@ -107,10 +107,22 @@ async fn handle_proxy(
             .unwrap();
     }
 
+    let is_image = content_type.starts_with("image/")
+        || target_url.ends_with(".jpg")
+        || target_url.ends_with(".png");
+
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::CACHE_CONTROL,
+            if is_image {
+                "public, max-age=86400, immutable"
+            } else {
+                "no-cache"
+            },
+        )
         .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Length, Content-Range, Accept-Ranges");
 
     for h in [header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {

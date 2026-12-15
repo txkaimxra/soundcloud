@@ -7,7 +7,8 @@ use config::AppConfig;
 use serde_json::Value;
 use soundcloud::{AudioSourceCandidate, PingResult, ResolvedStream, SoundCloudState};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use taskbar_widget::{MiniBridge, MiniCommand, MiniPlayerState};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 #[tauri::command]
 async fn get_config(state: State<'_, Arc<SoundCloudState>>) -> Result<AppConfig, String> {
@@ -128,8 +129,40 @@ async fn sc_find_audio_sources(
 }
 
 #[tauri::command]
-fn toggle_taskbar_mini(app: AppHandle, show: Option<bool>) -> Result<bool, String> {
-    taskbar_widget::toggle_taskbar_mini(&app, show)
+async fn toggle_taskbar_mini(app: AppHandle, show: Option<bool>) -> Result<bool, String> {
+    taskbar_widget::toggle_taskbar_mini_async(app, show).await
+}
+
+#[tauri::command]
+fn push_mini_state(
+    mini_state: MiniPlayerState,
+    bridge: State<'_, Arc<MiniBridge>>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = bridge.state.lock() {
+        *guard = mini_state;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_mini_state(bridge: State<'_, Arc<MiniBridge>>) -> Result<MiniPlayerState, String> {
+    let guard = bridge.state.lock().map_err(|e| e.to_string())?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+fn send_mini_cmd(cmd: MiniCommand, bridge: State<'_, Arc<MiniBridge>>) -> Result<(), String> {
+    if let Ok(mut guard) = bridge.commands.lock() {
+        guard.push(cmd);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn poll_mini_cmds(bridge: State<'_, Arc<MiniBridge>>) -> Result<Vec<MiniCommand>, String> {
+    let mut guard = bridge.commands.lock().map_err(|e| e.to_string())?;
+    let drained = std::mem::take(&mut *guard);
+    Ok(drained)
 }
 
 #[tauri::command]
@@ -142,14 +175,45 @@ fn focus_main_window(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// Нативные команды управления главным окном (работают 100% без зависимости от ACL плагинов)
+#[tauri::command]
+fn win_minimize(window: WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn win_toggle_maximize(window: WebviewWindow) -> Result<(), String> {
+    if window.is_maximized().unwrap_or(false) {
+        window.unmaximize().map_err(|e| e.to_string())
+    } else {
+        window.maximize().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn win_close(app: AppHandle) -> Result<(), String> {
+    if let Some(mini) = app.get_webview_window("taskbar-mini") {
+        let _ = mini.close();
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn win_start_drag(window: WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cfg = AppConfig::load();
     let sc_state = Arc::new(SoundCloudState::new(cfg));
+    let mini_bridge = Arc::new(MiniBridge::default());
     let sc_for_proxy = sc_state.clone();
 
     tauri::Builder::default()
         .manage(sc_state)
+        .manage(mini_bridge)
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
@@ -186,7 +250,15 @@ pub fn run() {
             sc_fetch_lyrics,
             sc_find_audio_sources,
             toggle_taskbar_mini,
-            focus_main_window
+            push_mini_state,
+            get_mini_state,
+            send_mini_cmd,
+            poll_mini_cmds,
+            focus_main_window,
+            win_minimize,
+            win_toggle_maximize,
+            win_close,
+            win_start_drag
         ])
         .run(tauri::generate_context!())
         .expect("error while running SoundCloud+ desktop");

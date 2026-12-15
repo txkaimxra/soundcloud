@@ -10,7 +10,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: rgba(14, 14, 16, 0.94);
+      background: #101012;
       color: #F5F5F7;
       font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
@@ -23,8 +23,8 @@
       align-items: center;
       gap: 9px;
       padding: 0 8px 2px 8px;
-      border-left: 1px solid rgba(255,255,255,0.07);
-      border-right: 1px solid rgba(255,255,255,0.07);
+      border-left: 1px solid rgba(255,255,255,0.08);
+      border-right: 1px solid rgba(255,255,255,0.08);
     }
     .cover {
       width: 28px;
@@ -92,7 +92,6 @@
     .btn.close { width: 20px; height: 20px; opacity: 0.45; }
     .btn.close:hover { opacity: 1; }
 
-    /* Эластичная полоска прогресса по нижней кромке панели задач */
     .prog-hit {
       position: absolute;
       left: 0;
@@ -107,6 +106,7 @@
       width: 100%;
       height: 2px;
       background: rgba(255,255,255,0.14);
+      overflow: hidden;
       transition: height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
     }
     body:hover .prog-track,
@@ -115,11 +115,12 @@
     }
     .prog-fill {
       height: 100%;
-      width: 0%;
+      width: 100%;
       background: var(--accent, #FFF);
-      transition: width 0.12s linear;
+      transform-origin: left center;
+      transform: scaleX(0);
+      will-change: transform;
     }
-    .prog-hit.dragging .prog-fill { transition: none; }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -158,42 +159,51 @@
 
   <script>
     const { invoke } = window.__TAURI__.core;
-    const { listen, emit } = window.__TAURI__.event;
-
     let dragging = false;
+    let lastCover = "";
 
-    listen("mini-state", (e) => {
-      const s = e.payload || {};
-      if (s.accent) document.documentElement.style.setProperty("--accent", s.accent);
-      document.getElementById("m-title").textContent = s.title || "Не исполняется";
-      document.getElementById("m-artist").textContent = s.artist || "SoundCloud+";
-      const cov = document.getElementById("m-cover");
-      if (s.cover) {
-        if (cov.src !== s.cover) cov.src = s.cover;
-        cov.style.opacity = "1";
-      } else {
-        cov.style.opacity = "0.25";
-      }
-      document.getElementById("m-ico-play").classList.toggle("hidden", !!s.isPlaying);
-      document.getElementById("m-ico-pause").classList.toggle("hidden", !s.isPlaying);
-      const likeBtn = document.getElementById("m-like");
-      likeBtn.classList.toggle("liked", !!s.liked);
-      likeBtn.querySelector("path").setAttribute("fill", s.liked ? "currentColor" : "none");
-      if (!dragging && Number.isFinite(s.progress)) {
-        document.getElementById("m-fill").style.width = `${Math.max(0, Math.min(100, s.progress * 100))}%`;
-      }
-    });
+    async function syncFromBridge() {
+      try {
+        const s = await invoke("get_mini_state");
+        if (!s) return;
+        if (s.accent) document.documentElement.style.setProperty("--accent", s.accent);
+        document.getElementById("m-title").textContent = s.title || "Не исполняется";
+        document.getElementById("m-artist").textContent = s.artist || "SoundCloud+";
+        const cov = document.getElementById("m-cover");
+        if (s.cover) {
+          if (lastCover !== s.cover) {
+            lastCover = s.cover;
+            cov.src = s.cover;
+          }
+          cov.style.opacity = "1";
+        } else {
+          cov.style.opacity = "0.25";
+        }
+        document.getElementById("m-ico-play").classList.toggle("hidden", !!s.is_playing);
+        document.getElementById("m-ico-pause").classList.toggle("hidden", !s.is_playing);
+        const likeBtn = document.getElementById("m-like");
+        likeBtn.classList.toggle("liked", !!s.liked);
+        likeBtn.querySelector("path").setAttribute("fill", s.liked ? "currentColor" : "none");
+        if (!dragging && Number.isFinite(s.progress)) {
+          const p = Math.max(0, Math.min(1, s.progress));
+          document.getElementById("m-fill").style.transform = `scaleX(${p})`;
+        }
+      } catch {}
+    }
+
+    const sendCmd = (cmd, fraction = null) =>
+      invoke("send_mini_cmd", { cmd: { cmd, fraction } }).catch(() => {});
 
     const focusMain = () => invoke("focus_main_window").catch(() => {});
     document.getElementById("m-cover").addEventListener("click", focusMain);
     document.getElementById("m-meta").addEventListener("click", focusMain);
-    document.getElementById("m-play").addEventListener("click", () => emit("mini-cmd", { cmd: "toggle" }));
-    document.getElementById("m-prev").addEventListener("click", () => emit("mini-cmd", { cmd: "prev" }));
-    document.getElementById("m-next").addEventListener("click", () => emit("mini-cmd", { cmd: "next" }));
-    document.getElementById("m-like").addEventListener("click", () => emit("mini-cmd", { cmd: "like" }));
+    document.getElementById("m-play").addEventListener("click", () => sendCmd("toggle"));
+    document.getElementById("m-prev").addEventListener("click", () => sendCmd("prev"));
+    document.getElementById("m-next").addEventListener("click", () => sendCmd("next"));
+    document.getElementById("m-like").addEventListener("click", () => sendCmd("like"));
     document.getElementById("m-close").addEventListener("click", () => {
       invoke("toggle_taskbar_mini", { show: false }).catch(() => {});
-      emit("mini-cmd", { cmd: "closed" });
+      sendCmd("closed");
     });
 
     const prog = document.getElementById("m-prog");
@@ -205,23 +215,23 @@
       dragging = true;
       prog.classList.add("dragging");
       prog.setPointerCapture(e.pointerId);
-      document.getElementById("m-fill").style.width = `${calc(e.clientX) * 100}%`;
+      document.getElementById("m-fill").style.transform = `scaleX(${calc(e.clientX)})`;
     });
     prog.addEventListener("pointermove", (e) => {
       if (!dragging) return;
-      document.getElementById("m-fill").style.width = `${calc(e.clientX) * 100}%`;
+      document.getElementById("m-fill").style.transform = `scaleX(${calc(e.clientX)})`;
     });
     prog.addEventListener("pointerup", (e) => {
       if (!dragging) return;
       dragging = false;
       prog.classList.remove("dragging");
       const frac = calc(e.clientX);
-      document.getElementById("m-fill").style.width = `${frac * 100}%`;
-      emit("mini-cmd", { cmd: "seek", fraction: frac });
+      document.getElementById("m-fill").style.transform = `scaleX(${frac})`;
+      sendCmd("seek", frac);
     });
 
-    // Запрашиваем актуальное состояние сразу при открытии
-    emit("mini-cmd", { cmd: "sync" });
+    syncFromBridge();
+    setInterval(syncFromBridge, 240);
   </script>
 </body>
 </html>
