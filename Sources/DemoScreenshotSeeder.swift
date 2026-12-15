@@ -18,6 +18,20 @@ enum DemoScreenshotScene: String {
 /// с флагом `--ui-screenshot-scene <scene>` в iOS Simulator на CI для автоматической визуальной проверки всех экранов.
 @MainActor
 enum DemoScreenshotSeeder {
+    static let demoLyrics = CachedLyrics(
+        syncedLines: [
+            LyricLine(id: 0, time: 12, text: "Огни ночного города плывут по стеклу"),
+            LyricLine(id: 1, time: 28, text: "Холодный синтезатор держит ритм на весу"),
+            LyricLine(id: 2, time: 46, text: "Stay with me — не отпускай этот звук до утра"),
+            LyricLine(id: 3, time: 64, text: "Мы растворяемся в неоновых волнах"),
+            LyricLine(id: 4, time: 82, text: "Чистый импульс летит сквозь тишину"),
+            LyricLine(id: 5, time: 102, text: "Каждый такт бьётся прямо внутри")
+        ],
+        plainText: nil,
+        source: .lrclib,
+        matchedQuery: "kai angel - STAY WITH ME"
+    )
+
     static var activeScene: DemoScreenshotScene? {
         let args = CommandLine.arguments
         guard let idx = args.firstIndex(of: "--ui-screenshot-scene"),
@@ -126,27 +140,15 @@ enum DemoScreenshotSeeder {
         )
 
         // Настраиваем выразительный пресет EQ для скриншота эквалайзера
-        if activeScene == .equalizer {
+        if activeScene == .equalizer || activeScene == .settings {
             AudioPlayerManager.shared.applyEQPreset(.phonkTrap)
             AudioPlayerManager.shared.preampGainDB = 4.5
         }
 
-        let demoLyrics = CachedLyrics(
-            syncedLines: [
-                LyricLine(id: 0, time: 12, text: "Огни ночного города плывут по стеклу"),
-                LyricLine(id: 1, time: 28, text: "Холодный синтезатор держит ритм на весу"),
-                LyricLine(id: 2, time: 46, text: "Stay with me — не отпускай этот звук до утра"),
-                LyricLine(id: 3, time: 64, text: "Мы растворяемся в неоновых волнах"),
-                LyricLine(id: 4, time: 82, text: "Чистый импульс летит сквозь тишину"),
-                LyricLine(id: 5, time: 102, text: "Каждый такт бьётся прямо внутри")
-            ],
-            plainText: nil,
-            source: .lrclib,
-            matchedQuery: "kai angel - STAY WITH ME"
-        )
+        let seeded = demoLyrics
         Task {
-            await LyricsService.shared.seedDemoLyrics(demoLyrics, forTrackID: t2.id)
-            await LyricsService.shared.seedDemoLyrics(demoLyrics, forTrackID: t1.id)
+            await LyricsService.shared.seedDemoLyrics(seeded, forTrackID: t2.id)
+            await LyricsService.shared.seedDemoLyrics(seeded, forTrackID: t1.id)
         }
     }
 

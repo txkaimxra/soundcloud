@@ -16,12 +16,23 @@ struct MainTabView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var api = SoundCloudAPI.shared
 
-    @State private var selectedTab: MainTab = .home
+    @State private var selectedTab: MainTab
     @State private var isFullPlayerPresented: Bool = false
     @State private var fullPlayerInitialMode: PlayerCenterMode = .artwork
     @State private var isSettingsPresented: Bool = false
-    @State private var isDirectEQPresented: Bool = false
-    @State private var didApplyScreenshotBoot: Bool = false
+
+    init() {
+        switch DemoScreenshotSeeder.activeScene {
+        case .stream:
+            _selectedTab = State(initialValue: .stream)
+        case .library:
+            _selectedTab = State(initialValue: .library)
+        case .search:
+            _selectedTab = State(initialValue: .search)
+        default:
+            _selectedTab = State(initialValue: .home)
+        }
+    }
 
     // Перехват ссылок SoundCloud из буфера обмена
     @State private var pendingClipboardURL: String?
@@ -136,11 +147,6 @@ struct MainTabView: View {
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
         }
-        .sheet(isPresented: $isDirectEQPresented) {
-            EqualizerSheetView()
-                .preferredColorScheme(theme.themeMode.preferredColorScheme)
-                .tint(theme.accentColor)
-        }
         .sheet(item: $resolvedCollectionForSheet) { mode in
             NavigationStack {
                 PlaylistDetailView(mode: mode)
@@ -155,9 +161,6 @@ struct MainTabView: View {
             }
             .preferredColorScheme(theme.themeMode.preferredColorScheme)
             .tint(theme.accentColor)
-        }
-        .onAppear {
-            applyScreenshotSceneIfRequested()
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard DemoScreenshotSeeder.activeScene == nil else { return }
@@ -255,45 +258,6 @@ struct MainTabView: View {
             }
             .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
             .accessibilityLabel("Поиск")
-        }
-    }
-
-    private func applyScreenshotSceneIfRequested() {
-        guard !didApplyScreenshotBoot, let scene = DemoScreenshotSeeder.activeScene else { return }
-        didApplyScreenshotBoot = true
-        DemoScreenshotSeeder.seedAll()
-
-        switch scene {
-        case .home:
-            selectedTab = .home
-        case .stream:
-            selectedTab = .stream
-        case .library:
-            selectedTab = .library
-        case .search:
-            selectedTab = .search
-        case .player:
-            selectedTab = .home
-            fullPlayerInitialMode = .artwork
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                isFullPlayerPresented = true
-            }
-        case .lyrics:
-            selectedTab = .home
-            fullPlayerInitialMode = .lyricsAndComments
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                isFullPlayerPresented = true
-            }
-        case .settings:
-            selectedTab = .library
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                isSettingsPresented = true
-            }
-        case .equalizer:
-            selectedTab = .library
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                isDirectEQPresented = true
-            }
         }
     }
 

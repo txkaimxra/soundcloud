@@ -39,10 +39,18 @@ struct FullPlayerView: View {
     @State private var selectedArtistForSheet: SCUser?
     @State private var shareSheetItem: ShareSheetItem?
 
-    init(initialCenterMode: PlayerCenterMode = .artwork, onDismiss: @escaping () -> Void) {
+    init(
+        initialCenterMode: PlayerCenterMode = .artwork,
+        initialDemoLyrics: CachedLyrics? = nil,
+        onDismiss: @escaping () -> Void
+    ) {
         self.initialCenterMode = initialCenterMode
         self.onDismiss = onDismiss
         _centerMode = State(initialValue: initialCenterMode)
+        if let initialDemoLyrics {
+            _cachedLyrics = State(initialValue: initialDemoLyrics)
+            _loadedLyricsTrackID = State(initialValue: AudioPlayerManager.shared.currentTrack?.id)
+        }
     }
 
     // Интерактивный свайп закрытия плеера с учётом скорости (velocity)
