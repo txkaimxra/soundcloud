@@ -384,7 +384,7 @@ pub async fn toggle_taskbar_mini_async(app: AppHandle, show: Option<bool>) -> Re
         let bridge = app.state::<Arc<MiniBridge>>();
         if let Ok(mut bg) = bridge.taskbar_bg.lock() {
             *bg = format!("#{:02x}{:02x}{:02x}", init_rgb.0, init_rgb.1, init_rgb.2);
-        }
+        };
     }
 
     if let Some(existing) = app.get_webview_window("taskbar-mini") {
