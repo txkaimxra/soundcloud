@@ -1,12 +1,13 @@
 mod config;
 mod soundcloud;
 mod stream_proxy;
+mod taskbar_widget;
 
 use config::AppConfig;
 use serde_json::Value;
-use soundcloud::{PingResult, ResolvedStream, SoundCloudState};
+use soundcloud::{AudioSourceCandidate, PingResult, ResolvedStream, SoundCloudState};
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
 async fn get_config(state: State<'_, Arc<SoundCloudState>>) -> Result<AppConfig, String> {
@@ -118,6 +119,29 @@ async fn sc_fetch_lyrics(
     state.fetch_lyrics(&artist, &title).await
 }
 
+#[tauri::command]
+async fn sc_find_audio_sources(
+    track: Value,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Vec<AudioSourceCandidate>, String> {
+    state.find_audio_sources(track).await
+}
+
+#[tauri::command]
+fn toggle_taskbar_mini(app: AppHandle, show: Option<bool>) -> Result<bool, String> {
+    taskbar_widget::toggle_taskbar_mini(&app, show)
+}
+
+#[tauri::command]
+fn focus_main_window(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cfg = AppConfig::load();
@@ -150,7 +174,10 @@ pub fn run() {
             sc_get_artist_profile,
             sc_toggle_like,
             sc_resolve_stream,
-            sc_fetch_lyrics
+            sc_fetch_lyrics,
+            sc_find_audio_sources,
+            toggle_taskbar_mini,
+            focus_main_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running SoundCloud+ desktop");

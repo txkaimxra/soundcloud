@@ -282,6 +282,14 @@ html, body {
   padding: 24px 32px 36px;
 }
 
+.view-stage {
+  animation: viewEnter 0.26s var(--ease) both;
+}
+@keyframes viewEnter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 .page-title {
   font-size: 30px;
   font-weight: 700;
@@ -338,6 +346,31 @@ html, body {
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 0.35s var(--ease);
+}
+.media-card:hover .card-cover-wrap img {
+  transform: scale(1.035);
+}
+.card-hover-play {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(20, 20, 22, 0.72);
+  backdrop-filter: blur(12px);
+  color: #FFF;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: translateY(5px) scale(0.92);
+  transition: opacity 0.2s var(--ease), transform 0.22s var(--ease), background 0.14s;
+  pointer-events: none;
+}
+.media-card:hover .card-hover-play {
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 
 .card-title {
@@ -457,15 +490,24 @@ html, body {
   flex-shrink: 0;
 }
 
-.track-row-main { flex: 1; min-width: 0; }
+.track-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
 .track-row-title {
   font-size: 14px;
   font-weight: 500;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .track-row-artist {
+  display: inline-block;
+  max-width: 100%;
   font-size: 12.5px;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -473,7 +515,81 @@ html, body {
   text-overflow: ellipsis;
   margin-top: 1px;
 }
-.track-row-artist:hover { text-decoration: underline; }
+.track-row-artist:hover { text-decoration: underline; color: var(--text); }
+
+.track-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.track-more-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s, background 0.14s, color 0.14s;
+}
+.track-row:hover .track-more-btn { opacity: 1; }
+.track-more-btn:hover { background: var(--surface-hover); color: var(--text); }
+
+/* Animated 3-bar playing indicator */
+.eq-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 13px;
+}
+.eq-bars span {
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: eqBounce 0.85s ease-in-out infinite alternate;
+}
+.eq-bars span:nth-child(2) { animation-delay: 0.22s; }
+.eq-bars span:nth-child(3) { animation-delay: 0.44s; }
+@keyframes eqBounce {
+  from { height: 3px; }
+  to { height: 13px; }
+}
+
+/* Audio Source Picker Cards */
+.source-card {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s, border-color 0.14s, transform 0.14s var(--ease);
+}
+.source-card:hover { background: var(--surface-hover); border-color: var(--accent); }
+.source-card:active { transform: scale(0.985); }
+.source-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.source-badge.yt { background: rgba(255, 59, 48, 0.16); color: #FF5E57; }
+.source-badge.sc { background: rgba(255, 85, 0, 0.16); color: #FF7A33; }
+.source-info { flex: 1; min-width: 0; }
+.source-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.source-channel { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
 
 .track-row-dur {
   font-size: 12.5px;
@@ -1018,6 +1134,11 @@ html, body {
   display: flex;
   flex-direction: column;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  animation: modalIn 0.22s var(--ease) both;
+}
+@keyframes modalIn {
+  from { opacity: 0; transform: scale(0.95) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
 }
 .modal-header {
   padding: 16px 20px;

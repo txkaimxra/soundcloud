@@ -152,6 +152,9 @@
 
       <div class="player-right">
         <button id="btn-speed" class="speed-pill" title="Скорость воспроизведения">1.0x</button>
+        <button id="btn-sources" class="icon-btn-sm" title="Выбрать источник звука (5 вариантов)">
+          <svg viewBox="0 0 20 20" width="17" height="17"><path d="M3 10h2M7 6v8M11 4v12M15 7v6M18 10h-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
         <button id="btn-eq" class="icon-btn-sm" title="Эквалайзер и усиление">
           <svg viewBox="0 0 20 20" width="17" height="17"><path d="M5 3v14M10 3v14M15 3v14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="5" cy="12" r="2.2" fill="currentColor"/><circle cx="10" cy="7" r="2.2" fill="currentColor"/><circle cx="15" cy="11" r="2.2" fill="currentColor"/></svg>
         </button>
@@ -160,6 +163,9 @@
         </button>
         <button id="btn-queue" class="icon-btn-sm" title="Очередь">
           <svg viewBox="0 0 20 20" width="17" height="17"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h8.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <button id="btn-taskbar-mini" class="icon-btn-sm" title="Мини-плеер в панели задач (Пуск)">
+          <svg viewBox="0 0 20 20" width="17" height="17"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 12.5h15" stroke="currentColor" stroke-width="1.5"/><rect x="4.5" y="13.8" width="5.5" height="1.5" rx="0.7" fill="currentColor"/></svg>
         </button>
         <div class="volume-wrap">
           <svg viewBox="0 0 20 20" width="15" height="15" class="vol-ico"><path d="M3.5 8v4h3.2l4.3 3.4V4.6L6.7 8H3.5zM14 7.4a4.2 4.2 0 0 1 0 5.2" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -327,6 +333,22 @@
     <button data-speed="1.15">1.15x</button>
     <button data-speed="1.25">1.25x — Nightcore</button>
     <button data-speed="1.5">1.5x</button>
+  </div>
+
+  <!-- Audio Sources Modal (Top 5 SoundCloud / YouTube Official) -->
+  <div id="modal-sources" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Выбрать источник звука</h2>
+        <button class="icon-btn-sm modal-close" data-close="modal-sources">✕</button>
+      </div>
+      <div id="sources-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Hidden YouTube Official IFrame Player Host -->
+  <div id="yt-host-wrap" style="position:fixed;left:-9999px;top:-9999px;width:240px;height:240px;opacity:0.001;pointer-events:none;">
+    <div id="yt-player-frame"></div>
   </div>
 
   <!-- Toast -->

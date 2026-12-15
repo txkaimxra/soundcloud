@@ -26,6 +26,19 @@ pub struct ResolvedStream {
     pub quality_badge: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioSourceCandidate {
+    pub id: String,
+    pub kind: String, // "soundcloud" | "youtube"
+    pub title: String,
+    pub channel: String,
+    pub duration_sec: u64,
+    pub badge: String,
+    pub video_id: Option<String>,
+    pub track_json: Option<Value>,
+    pub score: i32,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PingResult {
     pub ok: bool,
@@ -683,5 +696,256 @@ impl SoundCloudState {
             return Ok(plain.clone());
         }
         Ok(Value::Null)
+    }
+
+    // MARK: - Поиск топ-5 источников звука (SoundCloud + YouTube Official без ремиксов/битов)
+
+    pub async fn find_audio_sources(&self, track: Value) -> Result<Vec<AudioSourceCandidate>, String> {
+        let raw_title = track.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let raw_artist = track
+            .get("user")
+            .and_then(|u| u.get("username"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let target_dur_sec = (track
+            .get("full_duration")
+            .or_else(|| track.get("duration"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            / 1000)
+            .max(0) as u64;
+
+        let clean_re = Regex::new(r"(?i)(\([^)]*\)|\[[^\]]*\]|feat\.?[^-–—]*|ft\.?[^-–—]*|prod\.?[^-–—]*|official\s*(audio|video)|explicit)").unwrap();
+        let clean_title = clean_re.replace_all(raw_title, " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean_artist = clean_re.replace_all(raw_artist, " ").split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let base_query = if clean_title.to_lowercase().contains(&clean_artist.to_lowercase()) && !clean_artist.is_empty() {
+            clean_title.clone()
+        } else {
+            format!("{} - {}", clean_artist, clean_title).trim_matches(|c| c == '-' || c == ' ').to_string()
+        };
+
+        let mut candidates: Vec<AudioSourceCandidate> = Vec::new();
+        let mut seen_ids = HashSet::<String>::new();
+
+        // 1. Открытые копии на SoundCloud
+        let sc_query = format!("{} {}", clean_artist, clean_title).trim().to_string();
+        if !sc_query.is_empty() {
+            let q_sc = [("q", sc_query), ("limit", "10".to_string())];
+            if let Ok(sc_val) = self.api_get("/search/tracks", &q_sc, false).await {
+                if let Some(col) = sc_val.get("collection").and_then(|v| v.as_array()) {
+                    for cand in col {
+                        let cid = cand.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let has_open = cand
+                            .get("media")
+                            .and_then(|m| m.get("transcodings"))
+                            .and_then(|t| t.as_array())
+                            .map(|arr| {
+                                arr.iter().any(|tc| {
+                                    let proto = tc.get("format").and_then(|f| f.get("protocol")).and_then(|v| v.as_str()).unwrap_or("");
+                                    let snipped = tc.get("snipped").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    !snipped && !proto.contains("encrypted") && (proto == "hls" || proto == "progressive")
+                                })
+                            })
+                            .unwrap_or(false);
+                        if !has_open {
+                            continue;
+                        }
+                        let dur = (cand
+                            .get("full_duration")
+                            .or_else(|| cand.get("duration"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0)
+                            / 1000)
+                            .max(0) as u64;
+                        if target_dur_sec > 0 && dur.abs_diff(target_dur_sec) > 6 {
+                            continue;
+                        }
+                        let key = format!("sc_{}", cid);
+                        if !seen_ids.insert(key.clone()) {
+                            continue;
+                        }
+                        let c_title = cand.get("title").and_then(|v| v.as_str()).unwrap_or("Трек").to_string();
+                        let c_author = cand.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str()).unwrap_or("SoundCloud").to_string();
+                        let diff_bonus = if target_dur_sec > 0 && dur.abs_diff(target_dur_sec) <= 2 { 25 } else { 10 };
+                        candidates.push(AudioSourceCandidate {
+                            id: key,
+                            kind: "soundcloud".to_string(),
+                            title: c_title,
+                            channel: c_author,
+                            duration_sec: dur,
+                            badge: "SoundCloud".to_string(),
+                            video_id: None,
+                            track_json: Some(cand.clone()),
+                            score: 65 + diff_bonus,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Каскадный поиск YouTube Official (Topic -> Official Audio -> базовый)
+        let stop_words = [
+            "remix", "rmx", "flip", "edit", "bootleg", "mashup", "slowed", "reverb",
+            "sped up", "speed up", "nightcore", "8d", "bass boosted", "instrumental",
+            "type beat", "beat", "karaoke", "cover", "live", "concert", "reaction",
+            "snippet", "teaser", "loop", "extended", "reprod", "tiktok",
+        ];
+        let orig_lower = format!("{} {}", raw_title, raw_artist).to_lowercase();
+
+        let yt_queries = [
+            format!("{} Topic", base_query),
+            format!("{} Official Audio", base_query),
+            base_query.clone(),
+        ];
+
+        for (q_idx, q) in yt_queries.iter().enumerate() {
+            if let Ok(yt_hits) = self.search_youtube_videos(q).await {
+                for (vid, title, channel, dur_sec) in yt_hits {
+                    let key = format!("yt_{}", vid);
+                    if !seen_ids.insert(key.clone()) {
+                        continue;
+                    }
+                    let combined_lower = format!("{} {}", title, channel).to_lowercase();
+                    if stop_words.iter().any(|w| combined_lower.contains(w) && !orig_lower.contains(w)) {
+                        continue;
+                    }
+                    if target_dur_sec > 0 && dur_sec > 0 && dur_sec.abs_diff(target_dur_sec) > 8 {
+                        continue;
+                    }
+
+                    let mut score: i32 = 40 - (q_idx as i32 * 5);
+                    let ch_lower = channel.to_lowercase();
+                    let t_lower = title.to_lowercase();
+
+                    if ch_lower.ends_with("- topic") || (!clean_artist.is_empty() && ch_lower.contains(&clean_artist.to_lowercase())) {
+                        score += 50;
+                    }
+                    if t_lower.contains("official audio") || t_lower.contains("audio") {
+                        score += 30;
+                    }
+                    if t_lower.contains("official video") || t_lower.contains("music video") || t_lower.contains("клип") {
+                        score -= 40;
+                    }
+                    if target_dur_sec > 0 && dur_sec > 0 {
+                        let diff = dur_sec.abs_diff(target_dur_sec);
+                        if diff <= 2 {
+                            score += 25;
+                        } else if diff <= 4 {
+                            score += 12;
+                        } else {
+                            score -= 15;
+                        }
+                    }
+
+                    candidates.push(AudioSourceCandidate {
+                        id: key,
+                        kind: "youtube".to_string(),
+                        title,
+                        channel,
+                        duration_sec: dur_sec,
+                        badge: "YT Official".to_string(),
+                        video_id: Some(vid),
+                        track_json: None,
+                        score,
+                    });
+                }
+            }
+            if candidates.iter().filter(|c| c.kind == "youtube" && c.score >= 85).count() >= 3 {
+                break;
+            }
+        }
+
+        candidates.sort_by(|a, b| b.score.cmp(&a.score));
+        candidates.truncate(5);
+        Ok(candidates)
+    }
+
+    async fn search_youtube_videos(&self, query: &str) -> Result<Vec<(String, String, String, u64)>, String> {
+        let client = self.client.read().await.clone();
+        let resp = client
+            .get("https://www.youtube.com/results")
+            .query(&[("search_query", query)])
+            .header(header::COOKIE, "CONSENT=YES+cb; SOCS=CAI")
+            .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let html = resp.text().await.map_err(|e| e.to_string())?;
+        let marker = "var ytInitialData = ";
+        let start = match html.find(marker) {
+            Some(i) => i + marker.len(),
+            None => return Ok(vec![]),
+        };
+        let slice = &html[start..];
+        let end = match slice.find(";</script>") {
+            Some(i) => i,
+            None => return Ok(vec![]),
+        };
+        let json: Value = serde_json::from_str(&slice[..end]).unwrap_or(Value::Null);
+
+        let mut results = Vec::new();
+        collect_yt_renderers(&json, &mut results);
+        Ok(results)
+    }
+}
+
+fn collect_yt_renderers(val: &Value, out: &mut Vec<(String, String, String, u64)>) {
+    if out.len() >= 14 {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            if let Some(vr) = map.get("videoRenderer") {
+                if let Some(vid) = vr.get("videoId").and_then(|v| v.as_str()) {
+                    let title = vr
+                        .get("title")
+                        .and_then(|t| t.get("runs"))
+                        .and_then(|r| r.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|x| x.get("text"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let channel = vr
+                        .get("ownerText")
+                        .and_then(|t| t.get("runs"))
+                        .and_then(|r| r.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|x| x.get("text"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let dur_text = vr
+                        .get("lengthText")
+                        .and_then(|t| t.get("simpleText"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let dur_sec = parse_mmss(dur_text);
+                    if !title.is_empty() && dur_sec > 0 {
+                        out.push((vid.to_string(), title, channel, dur_sec));
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_yt_renderers(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_yt_renderers(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_mmss(s: &str) -> u64 {
+    let parts: Vec<u64> = s.split(':').filter_map(|p| p.trim().parse::<u64>().ok()).collect();
+    match parts.len() {
+        2 => parts[0] * 60 + parts[1],
+        3 => parts[0] * 3600 + parts[1] * 60 + parts[2],
+        _ => 0,
     }
 }

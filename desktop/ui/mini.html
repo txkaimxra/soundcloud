@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SoundCloud+ Mini</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: rgba(14, 14, 16, 0.94);
+      color: #F5F5F7;
+      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mini {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 0 8px 2px 8px;
+      border-left: 1px solid rgba(255,255,255,0.07);
+      border-right: 1px solid rgba(255,255,255,0.07);
+    }
+    .cover {
+      width: 28px;
+      height: 28px;
+      border-radius: 5px;
+      object-fit: cover;
+      background: rgba(255,255,255,0.08);
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .cover:hover { transform: scale(1.06); }
+    .meta {
+      flex: 1;
+      min-width: 0;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      line-height: 1.18;
+    }
+    .title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #FFF;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .artist {
+      font-size: 10.5px;
+      color: rgba(255,255,255,0.58);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: rgba(255,255,255,0.82);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .btn:hover { background: rgba(255,255,255,0.12); color: #FFF; }
+    .btn:active { transform: scale(0.88); }
+    .btn.play {
+      width: 28px;
+      height: 28px;
+      background: #FFF;
+      color: #111;
+    }
+    .btn.play:hover { background: rgba(255,255,255,0.92); color: #000; }
+    .btn.liked { color: var(--accent, #FA243C); }
+    .btn.close { width: 20px; height: 20px; opacity: 0.45; }
+    .btn.close:hover { opacity: 1; }
+
+    /* Эластичная полоска прогресса по нижней кромке панели задач */
+    .prog-hit {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 10px;
+      display: flex;
+      align-items: flex-end;
+      cursor: pointer;
+    }
+    .prog-track {
+      width: 100%;
+      height: 2px;
+      background: rgba(255,255,255,0.14);
+      transition: height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    body:hover .prog-track,
+    .prog-hit.dragging .prog-track {
+      height: 5px;
+    }
+    .prog-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent, #FFF);
+      transition: width 0.12s linear;
+    }
+    .prog-hit.dragging .prog-fill { transition: none; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="mini">
+    <img id="m-cover" class="cover" src="" alt="" title="Открыть SoundCloud+" />
+    <div id="m-meta" class="meta" title="Открыть SoundCloud+">
+      <div id="m-title" class="title">Не исполняется</div>
+      <div id="m-artist" class="artist">SoundCloud+</div>
+    </div>
+    <div class="controls">
+      <button id="m-like" class="btn" title="Любимый трек">
+        <svg viewBox="0 0 20 20" width="13" height="13"><path d="M10 17.2l-1.2-1.1C4.5 12.2 2 9.9 2 6.8 2 4.4 3.9 2.6 6.2 2.6c1.4 0 2.8.7 3.8 1.8 1-1.1 2.4-1.8 3.8-1.8 2.3 0 4.2 1.8 4.2 4.2 0 3.1-2.5 5.4-6.8 9.3L10 17.2z" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+      </button>
+      <button id="m-prev" class="btn" title="Предыдущий">
+        <svg viewBox="0 0 20 20" width="13" height="13"><path d="M4.5 4.5v11M15.5 5.2L7.5 10l8 4.8V5.2z" fill="currentColor"/></svg>
+      </button>
+      <button id="m-play" class="btn play" title="Пауза / Воспроизвести">
+        <svg id="m-ico-play" viewBox="0 0 20 20" width="14" height="14"><path d="M6.4 4.2L16 10l-9.6 5.8V4.2z" fill="currentColor"/></svg>
+        <svg id="m-ico-pause" class="hidden" viewBox="0 0 20 20" width="14" height="14"><rect x="5.3" y="4" width="3.4" height="12" rx="1" fill="currentColor"/><rect x="11.3" y="4" width="3.4" height="12" rx="1" fill="currentColor"/></svg>
+      </button>
+      <button id="m-next" class="btn" title="Следующий">
+        <svg viewBox="0 0 20 20" width="13" height="13"><path d="M15.5 4.5v11M4.5 5.2l8 4.8-8 4.8V5.2z" fill="currentColor"/></svg>
+      </button>
+      <button id="m-close" class="btn close" title="Скрыть мини-плеер">
+        <svg viewBox="0 0 12 12" width="9" height="9"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div id="m-prog" class="prog-hit" title="Перемотать">
+      <div class="prog-track">
+        <div id="m-fill" class="prog-fill"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const { invoke } = window.__TAURI__.core;
+    const { listen, emit } = window.__TAURI__.event;
+
+    let dragging = false;
+
+    listen("mini-state", (e) => {
+      const s = e.payload || {};
+      if (s.accent) document.documentElement.style.setProperty("--accent", s.accent);
+      document.getElementById("m-title").textContent = s.title || "Не исполняется";
+      document.getElementById("m-artist").textContent = s.artist || "SoundCloud+";
+      const cov = document.getElementById("m-cover");
+      if (s.cover) {
+        if (cov.src !== s.cover) cov.src = s.cover;
+        cov.style.opacity = "1";
+      } else {
+        cov.style.opacity = "0.25";
+      }
+      document.getElementById("m-ico-play").classList.toggle("hidden", !!s.isPlaying);
+      document.getElementById("m-ico-pause").classList.toggle("hidden", !s.isPlaying);
+      const likeBtn = document.getElementById("m-like");
+      likeBtn.classList.toggle("liked", !!s.liked);
+      likeBtn.querySelector("path").setAttribute("fill", s.liked ? "currentColor" : "none");
+      if (!dragging && Number.isFinite(s.progress)) {
+        document.getElementById("m-fill").style.width = `${Math.max(0, Math.min(100, s.progress * 100))}%`;
+      }
+    });
+
+    const focusMain = () => invoke("focus_main_window").catch(() => {});
+    document.getElementById("m-cover").addEventListener("click", focusMain);
+    document.getElementById("m-meta").addEventListener("click", focusMain);
+    document.getElementById("m-play").addEventListener("click", () => emit("mini-cmd", { cmd: "toggle" }));
+    document.getElementById("m-prev").addEventListener("click", () => emit("mini-cmd", { cmd: "prev" }));
+    document.getElementById("m-next").addEventListener("click", () => emit("mini-cmd", { cmd: "next" }));
+    document.getElementById("m-like").addEventListener("click", () => emit("mini-cmd", { cmd: "like" }));
+    document.getElementById("m-close").addEventListener("click", () => {
+      invoke("toggle_taskbar_mini", { show: false }).catch(() => {});
+      emit("mini-cmd", { cmd: "closed" });
+    });
+
+    const prog = document.getElementById("m-prog");
+    const calc = (x) => {
+      const r = prog.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (x - r.left) / r.width));
+    };
+    prog.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      prog.classList.add("dragging");
+      prog.setPointerCapture(e.pointerId);
+      document.getElementById("m-fill").style.width = `${calc(e.clientX) * 100}%`;
+    });
+    prog.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      document.getElementById("m-fill").style.width = `${calc(e.clientX) * 100}%`;
+    });
+    prog.addEventListener("pointerup", (e) => {
+      if (!dragging) return;
+      dragging = false;
+      prog.classList.remove("dragging");
+      const frac = calc(e.clientX);
+      document.getElementById("m-fill").style.width = `${frac * 100}%`;
+      emit("mini-cmd", { cmd: "seek", fraction: frac });
+    });
+
+    // Запрашиваем актуальное состояние сразу при открытии
+    emit("mini-cmd", { cmd: "sync" });
+  </script>
+</body>
+</html>
