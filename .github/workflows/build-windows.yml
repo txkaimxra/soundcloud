@@ -1,0 +1,45 @@
+name: Build Windows Desktop (SoundCloud+.exe)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Настройка Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэширование Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Загрузка hls.min.js в desktop/ui
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js" -OutFile "desktop/ui/hls.min.js"
+          Get-Item "desktop/ui/hls.min.js" | Select-Object Name, Length
+
+      - name: Сборка Release SoundCloud+.exe (Tauri v2)
+        shell: pwsh
+        working-directory: desktop/src-tauri
+        run: |
+          cargo build --release
+          Copy-Item "target/release/soundcloud-plus.exe" "../../SoundCloud+.exe" -Force
+          Get-Item "../../SoundCloud+.exe" | Select-Object Name, Length
+
+      - name: Загрузка артефакта SoundCloud+.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundCloudPlus-Windows
+          path: SoundCloud+.exe
+          retention-days: 14

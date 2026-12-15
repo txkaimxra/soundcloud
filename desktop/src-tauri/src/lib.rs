@@ -1,0 +1,157 @@
+mod config;
+mod soundcloud;
+mod stream_proxy;
+
+use config::AppConfig;
+use serde_json::Value;
+use soundcloud::{PingResult, ResolvedStream, SoundCloudState};
+use std::sync::Arc;
+use tauri::State;
+
+#[tauri::command]
+async fn get_config(state: State<'_, Arc<SoundCloudState>>) -> Result<AppConfig, String> {
+    Ok(state.config.read().await.clone())
+}
+
+#[tauri::command]
+async fn save_config(
+    cfg: AppConfig,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<AppConfig, String> {
+    cfg.save()?;
+    state.rebuild_client(&cfg).await?;
+    *state.config.write().await = cfg.clone();
+    *state.current_user_id.write().await = None;
+    Ok(cfg)
+}
+
+#[tauri::command]
+async fn get_proxy_port(state: State<'_, Arc<SoundCloudState>>) -> Result<u16, String> {
+    Ok(*state.proxy_port.read().await)
+}
+
+#[tauri::command]
+async fn check_ping(state: State<'_, Arc<SoundCloudState>>) -> Result<PingResult, String> {
+    Ok(state.check_ping().await)
+}
+
+#[tauri::command]
+async fn sc_get_me(state: State<'_, Arc<SoundCloudState>>) -> Result<Value, String> {
+    state.get_me().await
+}
+
+#[tauri::command]
+async fn sc_get_likes(state: State<'_, Arc<SoundCloudState>>) -> Result<Vec<Value>, String> {
+    state.get_likes().await
+}
+
+#[tauri::command]
+async fn sc_get_playlists(state: State<'_, Arc<SoundCloudState>>) -> Result<Vec<Value>, String> {
+    state.get_playlists().await
+}
+
+#[tauri::command]
+async fn sc_get_playlist_tracks(
+    playlist_id: i64,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Vec<Value>, String> {
+    state.get_playlist_tracks(playlist_id).await
+}
+
+#[tauri::command]
+async fn sc_get_stream(state: State<'_, Arc<SoundCloudState>>) -> Result<Vec<Value>, String> {
+    state.get_stream().await
+}
+
+#[tauri::command]
+async fn sc_get_followings(state: State<'_, Arc<SoundCloudState>>) -> Result<Vec<Value>, String> {
+    state.get_followings().await
+}
+
+#[tauri::command]
+async fn sc_get_related(
+    track_id: i64,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Vec<Value>, String> {
+    state.get_related(track_id).await
+}
+
+#[tauri::command]
+async fn sc_search(
+    query: String,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.search_all(&query).await
+}
+
+#[tauri::command]
+async fn sc_get_artist_profile(
+    user_id: i64,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.get_artist_profile(user_id).await
+}
+
+#[tauri::command]
+async fn sc_toggle_like(
+    track_id: i64,
+    like: bool,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<(), String> {
+    state.toggle_like(track_id, like).await
+}
+
+#[tauri::command]
+async fn sc_resolve_stream(
+    track: Value,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<ResolvedStream, String> {
+    state.resolve_stream(track).await
+}
+
+#[tauri::command]
+async fn sc_fetch_lyrics(
+    artist: String,
+    title: String,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.fetch_lyrics(&artist, &title).await
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let cfg = AppConfig::load();
+    let sc_state = Arc::new(SoundCloudState::new(cfg));
+    let sc_for_proxy = sc_state.clone();
+
+    tauri::Builder::default()
+        .manage(sc_state)
+        .setup(move |_app| {
+            let st = sc_for_proxy.clone();
+            tauri::async_runtime::spawn(async move {
+                let port = stream_proxy::start_stream_proxy(st.client.clone()).await;
+                *st.proxy_port.write().await = port;
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            get_proxy_port,
+            check_ping,
+            sc_get_me,
+            sc_get_likes,
+            sc_get_playlists,
+            sc_get_playlist_tracks,
+            sc_get_stream,
+            sc_get_followings,
+            sc_get_related,
+            sc_search,
+            sc_get_artist_profile,
+            sc_toggle_like,
+            sc_resolve_stream,
+            sc_fetch_lyrics
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running SoundCloud+ desktop");
+}
