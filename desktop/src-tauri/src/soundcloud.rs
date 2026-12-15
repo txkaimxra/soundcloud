@@ -417,10 +417,14 @@ impl SoundCloudState {
             return Ok(serde_json::json!({ "tracks": [], "users": [], "playlists": [] }));
         }
 
+        let q_tracks = [("q", q.clone()), ("limit", "25".to_string())];
+        let q_users = [("q", q.clone()), ("limit", "10".to_string())];
+        let q_playlists = [("q", q), ("limit", "12".to_string())];
+
         let (tracks_res, users_res, playlists_res) = tokio::join!(
-            self.api_get("/search/tracks", &[("q", q.clone()), ("limit", "25".to_string())], false),
-            self.api_get("/search/users", &[("q", q.clone()), ("limit", "10".to_string())], false),
-            self.api_get("/search/playlists", &[("q", q), ("limit", "12".to_string())], false),
+            self.api_get("/search/tracks", &q_tracks, false),
+            self.api_get("/search/users", &q_users, false),
+            self.api_get("/search/playlists", &q_playlists, false),
         );
 
         let tracks = tracks_res
@@ -444,23 +448,20 @@ impl SoundCloudState {
     }
 
     pub async fn get_artist_profile(&self, user_id: i64) -> Result<Value, String> {
+        let p_user = format!("/users/{}", user_id);
+        let p_tracks = format!("/users/{}/tracks", user_id);
+        let p_albums = format!("/users/{}/albums", user_id);
+        let p_playlists = format!("/users/{}/playlists_without_albums", user_id);
+
+        let q_tracks = [("limit", "60".to_string())];
+        let q_albums = [("limit", "40".to_string())];
+        let q_playlists = [("limit", "25".to_string())];
+
         let (user_res, tracks_res, albums_res, playlists_res) = tokio::join!(
-            self.api_get(&format!("/users/{}", user_id), &[], false),
-            self.api_get(
-                &format!("/users/{}/tracks", user_id),
-                &[("limit", "60".to_string())],
-                false
-            ),
-            self.api_get(
-                &format!("/users/{}/albums", user_id),
-                &[("limit", "40".to_string())],
-                false
-            ),
-            self.api_get(
-                &format!("/users/{}/playlists_without_albums", user_id),
-                &[("limit", "25".to_string())],
-                false
-            ),
+            self.api_get(&p_user, &[], false),
+            self.api_get(&p_tracks, &q_tracks, false),
+            self.api_get(&p_albums, &q_albums, false),
+            self.api_get(&p_playlists, &q_playlists, false),
         );
 
         let user = user_res.unwrap_or(Value::Null);
