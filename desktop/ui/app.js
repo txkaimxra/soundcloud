@@ -244,6 +244,11 @@ function artworkUrl(raw, fallbackUser) {
   return src;
 }
 
+function imgTag(url, cls = "") {
+  if (!url) return `<div class="${cls} img-fallback">♪</div>`;
+  return `<img class="${cls}" src="${esc(url)}" alt="" onerror="this.style.opacity='0'" />`;
+}
+
 function formatSec(sec, minus = false) {
   if (!Number.isFinite(sec) || sec < 0) return minus ? "-0:00" : "0:00";
   const s = Math.floor(sec);
@@ -400,7 +405,7 @@ function renderSidebarPlaylists() {
     .map((pl) => {
       const img = artworkUrl(pl.artwork_url || pl.tracks?.[0]?.artwork_url, pl.user);
       return `<button class="side-item" data-playlist-id="${pl.id}">
-        <img class="side-pl-cover" src="${esc(img)}" alt="" />
+        ${imgTag(img, "side-pl-cover")}
         <span>${esc(pl.title || "Плейлист")}</span>
       </button>`;
     })
@@ -907,7 +912,7 @@ async function renderCurrentView() {
         <div class="card-grid" id="home-playlists">
           ${state.playlists.slice(0, 8).map((pl) => `
             <div class="media-card" data-pl-id="${pl.id}">
-              <div class="card-cover-wrap"><img src="${esc(artworkUrl(pl.artwork_url || pl.tracks?.[0]?.artwork_url, pl.user))}" alt="" /></div>
+              <div class="card-cover-wrap">${imgTag(artworkUrl(pl.artwork_url || pl.tracks?.[0]?.artwork_url, pl.user))}</div>
               <div class="card-title">${esc(pl.title)}</div>
               <div class="card-sub">${esc(pl.user?.username || "")}</div>
             </div>`).join("")}
@@ -1139,13 +1144,32 @@ async function renderCurrentView() {
     if (state.artistCache.has(artist.id)) {
       renderProfile(state.artistCache.get(artist.id));
     } else {
-      main.innerHTML = `<div class="empty-state"><p>Загружаем профиль ${esc(artist.username)}…</p></div>`;
+      const avInit = artworkUrl(artist.avatar_url);
+      main.innerHTML = `
+        <div class="artist-hero">
+          <div class="artist-hero-bg" style="background-image:url('${esc(avInit)}')"></div>
+          <div class="artist-hero-content">
+            ${imgTag(avInit, "artist-hero-avatar")}
+            <div>
+              <div class="artist-hero-name">${esc(artist.username || "Артист")}</div>
+              <div class="artist-hero-sub">Загружаем дискографию…</div>
+            </div>
+          </div>
+        </div>
+        <div class="empty-state"><p>Загружаем треки и релизы ${esc(artist.username || "")}…</p></div>`;
       try {
-        const prof = await invoke("sc_get_artist_profile", { userId: artist.id });
+        const uid = Number(artist.id);
+        if (!Number.isFinite(uid) || uid <= 0) {
+          throw new Error("Некорректный ID артиста");
+        }
+        const prof = await invoke("sc_get_artist_profile", { userId: uid });
         state.artistCache.set(artist.id, prof);
         if (state.currentView === v) renderProfile(prof);
       } catch (err) {
-        showToast(String(err));
+        if (state.currentView === v) {
+          main.innerHTML = `<div class="empty-state"><h3>Не удалось загрузить профиль</h3><p>${esc(err)}</p><button id="retry-artist" class="btn-primary">Повторить</button></div>`;
+          document.getElementById("retry-artist")?.addEventListener("click", () => renderCurrentView());
+        }
       }
     }
     return;

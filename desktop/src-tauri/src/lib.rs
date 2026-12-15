@@ -150,6 +150,15 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(sc_state)
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    if let Some(mini) = window.app_handle().get_webview_window("taskbar-mini") {
+                        let _ = mini.close();
+                    }
+                }
+            }
+        })
         .setup(move |_app| {
             let st = sc_for_proxy.clone();
             tauri::async_runtime::spawn(async move {

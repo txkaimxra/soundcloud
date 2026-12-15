@@ -165,8 +165,8 @@ impl SoundCloudState {
             .map_err(|e| format!("Ошибка сети: {}", e))?;
 
         let status = resp.status();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            // Однократное обновление client_id при 401/403
+        if status.as_u16() == 401 {
+            // Однократное обновление client_id ТОЛЬКО при 401 (не на 403, чтобы не вешать параллельные запросы)
             let new_cid = self.ensure_client_id(true).await?;
             let mut retry_params: Vec<(&str, String)> = vec![("client_id", new_cid)];
             retry_params.extend(extra_query.iter().cloned());

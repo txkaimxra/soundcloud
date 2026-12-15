@@ -232,6 +232,13 @@ html, body {
   background: var(--surface-hover);
   flex-shrink: 0;
 }
+.img-fallback {
+  display: grid;
+  place-items: center;
+  color: var(--text-tertiary);
+  background: var(--surface-hover);
+  font-size: 13px;
+}
 
 .sidebar-footer {
   border-top: 1px solid var(--border);
