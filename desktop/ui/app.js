@@ -40,7 +40,10 @@ const state = {
   shuffle: false,
   repeat: "off", // off | all | one
   qualityBadge: "",
-  lyrics: null, // { synced: [{time, text}], plain: string }
+  lyrics: null, // { synced: [{time, text}], plain: string, source?: string }
+  lyricsManualOpen: false,
+  lyricsManualQuery: "",
+  lyricsSearching: false,
   activeLyricIdx: -1,
   rightPanel: null, // null | 'lyrics' | 'queue'
   playbackMode: "audio", // "audio" | "youtube"
@@ -613,6 +616,9 @@ async function playTrack(track, queue = null, opts = {}) {
   const durGuess = trackDurSec(track);
   state.currentTrack = track;
   state.lyrics = null;
+  state.lyricsManualOpen = false;
+  state.lyricsManualQuery = "";
+  state.lyricsSearching = false;
   state.activeLyricIdx = -1;
   setScrubberVisual(durGuess > 0 ? startPos / durGuess : 0, startPos, durGuess);
   updatePlayerUI();
@@ -946,23 +952,78 @@ function parseLrc(raw) {
 
 async function loadLyricsForTrack(track, seq = playSeq) {
   try {
+    const durSec = Math.round(((track.full_duration || track.duration || 0) / 1000) || 0);
     const res = await invoke("sc_fetch_lyrics", {
       artist: track.user?.username || "",
       title: track.title || "",
+      durationSec: durSec > 0 ? durSec : null,
     });
     if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
     if (res && res.syncedLyrics) {
-      state.lyrics = { synced: parseLrc(res.syncedLyrics), plain: res.plainLyrics || "" };
+      state.lyrics = { synced: parseLrc(res.syncedLyrics), plain: res.plainLyrics || "", source: res.source || "LRCLIB • Синхронизировано" };
     } else if (res && res.plainLyrics) {
-      state.lyrics = { synced: [], plain: res.plainLyrics };
+      state.lyrics = { synced: [], plain: res.plainLyrics, source: res.source || "Genius • Текст песни" };
     } else {
-      state.lyrics = { synced: [], plain: "" };
+      state.lyrics = { synced: [], plain: "", source: "" };
     }
     if (state.rightPanel === "lyrics") renderRightPanel();
     renderNowPlayingLyrics();
   } catch {
-    if (seq === playSeq) state.lyrics = { synced: [], plain: "" };
+    if (seq === playSeq) state.lyrics = { synced: [], plain: "", source: "" };
   }
+}
+
+async function runManualLyricsSearch(query) {
+  const q = (query || "").trim();
+  if (!q || !state.currentTrack) return;
+  const trackId = state.currentTrack.id;
+  const seq = playSeq;
+  state.lyricsManualQuery = q;
+  state.lyricsSearching = true;
+  if (state.rightPanel === "lyrics") renderRightPanel();
+  renderNowPlayingLyrics();
+  try {
+    const res = await invoke("sc_search_lyrics_manual", { query: q });
+    if (seq !== playSeq || state.currentTrack?.id !== trackId) return;
+    state.lyricsSearching = false;
+    if (res && res.syncedLyrics) {
+      state.lyrics = { synced: parseLrc(res.syncedLyrics), plain: res.plainLyrics || "", source: res.source || "LRCLIB • Синхронизировано" };
+      state.lyricsManualOpen = false;
+    } else if (res && res.plainLyrics) {
+      state.lyrics = { synced: [], plain: res.plainLyrics, source: res.source || "Genius • Текст песни" };
+      state.lyricsManualOpen = false;
+    } else {
+      state.lyrics = { synced: [], plain: "", source: "" };
+      state.lyricsManualOpen = true;
+      showToast("Текст по этому запросу не найден");
+    }
+  } catch {
+    if (seq !== playSeq) return;
+    state.lyricsSearching = false;
+    showToast("Ошибка поиска текста");
+  }
+  if (state.rightPanel === "lyrics") renderRightPanel();
+  renderNowPlayingLyrics();
+}
+
+function defaultManualLyricsQuery() {
+  if (state.lyricsManualQuery) return state.lyricsManualQuery;
+  const t = state.currentTrack;
+  if (!t) return "";
+  const title = (t.title || "").trim();
+  const artist = (t.user?.username || "").trim();
+  if (title.includes(" - ") || title.includes(" — ")) return title;
+  return artist ? `${artist} - ${title}` : title;
+}
+
+function renderManualSearchBox() {
+  const val = esc(defaultManualLyricsQuery());
+  return `
+    <div class="lyrics-manual-box">
+      <input type="text" class="text-input lyrics-manual-input" placeholder="Исполнитель - Название" value="${val}" ${state.lyricsSearching ? "disabled" : ""} />
+      <button class="btn-primary lyrics-manual-go" ${state.lyricsSearching ? "disabled" : ""}>${state.lyricsSearching ? "…" : "Найти"}</button>
+    </div>
+  `;
 }
 
 function syncActiveLyric(currentTime) {
@@ -984,31 +1045,56 @@ function syncActiveLyric(currentTime) {
 
 function renderLyricsMarkup() {
   if (!state.currentTrack) return `<div class="empty-state"><p>Включите трек, чтобы увидеть текст.</p></div>`;
-  if (!state.lyrics) return `<div class="empty-state"><p>Ищем текст песни…</p></div>`;
+  if (!state.lyrics || state.lyricsSearching) return `<div class="empty-state"><p>Ищем текст песни…</p></div>`;
+
+  const hasLyrics = state.lyrics.synced.length > 0 || !!state.lyrics.plain;
+  const toolbar = `
+    <div class="lyrics-toolbar">
+      <span class="lyrics-source-badge">${esc(state.lyrics.source || "Текст песни")}</span>
+      <button class="lyrics-manual-toggle">${state.lyricsManualOpen ? "Скрыть поиск" : "Найти вручную"}</button>
+    </div>
+    ${state.lyricsManualOpen ? renderManualSearchBox() : ""}
+  `;
+
   if (state.lyrics.synced.length) {
-    return state.lyrics.synced
-      .map((l, i) => {
-        const delay = Math.min(i * 22, 340);
-        return `<div class="lyric-line ${i === state.activeLyricIdx ? "active" : ""}" style="--stagger:${delay}ms" data-idx="${i}" data-time="${l.time}">${esc(l.text)}</div>`;
-      })
-      .join("");
+    return (
+      toolbar +
+      state.lyrics.synced
+        .map((l, i) => {
+          const delay = Math.min(i * 22, 340);
+          return `<div class="lyric-line ${i === state.activeLyricIdx ? "active" : ""}" style="--stagger:${delay}ms" data-idx="${i}" data-time="${l.time}">${esc(l.text)}</div>`;
+        })
+        .join("")
+    );
   }
   if (state.lyrics.plain) {
-    return state.lyrics.plain
-      .split("\n")
-      .map((line, i) => {
-        const delay = Math.min(i * 18, 320);
-        return `<div class="lyric-line plain-line" style="--stagger:${delay}ms">${esc(line || " ")}</div>`;
-      })
-      .join("");
+    return (
+      toolbar +
+      state.lyrics.plain
+        .split("\n")
+        .map((line, i) => {
+          const delay = Math.min(i * 18, 320);
+          return `<div class="lyric-line plain-line" style="--stagger:${delay}ms">${esc(line || " ")}</div>`;
+        })
+        .join("")
+    );
   }
-  return `<div class="empty-state"><p>Текст для этого трека не найден.</p></div>`;
+  if (!hasLyrics) {
+    return `
+      <div class="empty-state lyrics-not-found">
+        <p>Текст для этого трека не найден.</p>
+        ${state.lyricsManualOpen
+          ? renderManualSearchBox()
+          : `<button class="btn-secondary lyrics-manual-toggle" style="margin-top:12px">Найти вручную</button>`}
+      </div>
+    `;
+  }
+  return "";
 }
 
-function renderNowPlayingLyrics() {
-  const el = document.getElementById("np-lyrics");
-  el.innerHTML = renderLyricsMarkup();
-  el.querySelectorAll(".lyric-line[data-time]").forEach((row) => {
+function bindLyricsInteractions(container) {
+  if (!container) return;
+  container.querySelectorAll(".lyric-line[data-time]").forEach((row) => {
     row.addEventListener("click", () => {
       const t = Number(row.dataset.time);
       if (state.playbackMode === "youtube" && ytPlayer && typeof ytPlayer.seekTo === "function") {
@@ -1018,6 +1104,44 @@ function renderNowPlayingLyrics() {
       }
     });
   });
+  container.querySelectorAll(".lyrics-manual-toggle").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.lyricsManualOpen = !state.lyricsManualOpen;
+      if (state.rightPanel === "lyrics") renderRightPanel();
+      renderNowPlayingLyrics();
+      if (state.lyricsManualOpen) {
+        setTimeout(() => {
+          const inp = container.querySelector(".lyrics-manual-input");
+          if (inp) {
+            inp.focus();
+            inp.select();
+          }
+        }, 20);
+      }
+    });
+  });
+  const inp = container.querySelector(".lyrics-manual-input");
+  const goBtn = container.querySelector(".lyrics-manual-go");
+  if (inp) {
+    inp.addEventListener("input", () => {
+      state.lyricsManualQuery = inp.value;
+    });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runManualLyricsSearch(inp.value);
+      }
+    });
+  }
+  if (goBtn && inp) {
+    goBtn.addEventListener("click", () => runManualLyricsSearch(inp.value));
+  }
+}
+
+function renderNowPlayingLyrics() {
+  const el = document.getElementById("np-lyrics");
+  el.innerHTML = renderLyricsMarkup();
+  bindLyricsInteractions(el);
 }
 
 function renderRightPanel() {
@@ -1037,16 +1161,7 @@ function renderRightPanel() {
 
   if (state.rightPanel === "lyrics") {
     body.innerHTML = renderLyricsMarkup();
-    body.querySelectorAll(".lyric-line[data-time]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const t = Number(row.dataset.time);
-        if (state.playbackMode === "youtube" && ytPlayer && typeof ytPlayer.seekTo === "function") {
-          ytPlayer.seekTo(t, true);
-        } else {
-          audio.currentTime = t;
-        }
-      });
-    });
+    bindLyricsInteractions(body);
   } else {
     const upcoming = state.queue.slice(state.currentIndex + 1);
     if (!upcoming.length) {

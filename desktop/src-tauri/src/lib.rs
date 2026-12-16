@@ -181,9 +181,18 @@ async fn sc_resolve_stream(
 async fn sc_fetch_lyrics(
     artist: String,
     title: String,
+    duration_sec: Option<f64>,
     state: State<'_, Arc<SoundCloudState>>,
 ) -> Result<Value, String> {
-    state.fetch_lyrics(&artist, &title).await
+    state.fetch_lyrics(&artist, &title, duration_sec).await
+}
+
+#[tauri::command]
+async fn sc_search_lyrics_manual(
+    query: String,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.search_lyrics_manual(&query).await
 }
 
 #[tauri::command]
@@ -452,6 +461,7 @@ pub fn run() {
             sc_delete_playlist,
             sc_resolve_stream,
             sc_fetch_lyrics,
+            sc_search_lyrics_manual,
             sc_find_audio_sources,
             toggle_taskbar_mini,
             push_mini_state,

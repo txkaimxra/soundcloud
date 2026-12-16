@@ -2,7 +2,7 @@ use crate::config::AppConfig;
 use regex::Regex;
 use reqwest::{header, Client, Proxy};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -814,43 +814,436 @@ impl SoundCloudState {
         None
     }
 
-    pub async fn fetch_lyrics(&self, artist: &str, title: &str) -> Result<Value, String> {
-        let clean_re = Regex::new(r"(?i)(\([^)]*\)|\[[^\]]*\]|feat\.?.*|ft\.?.*|prod\.?.*|official\s*(audio|video)|slowed|reverb|sped\s*up)").unwrap();
-        let clean_title = clean_re.replace_all(title, "").trim().to_string();
-        let clean_artist = clean_re.replace_all(artist, "").trim().to_string();
-        let q = if clean_title.contains(" - ") || clean_title.contains(" — ") {
-            clean_title.clone()
-        } else {
-            format!("{} {}", clean_artist, clean_title).trim().to_string()
-        };
+    fn clean_lyrics_noise(input: &str) -> String {
+        let mut s = input.to_string();
+        for pat in [r"\([^)]*\)", r"\[[^\]]*\]", r"\{[^}]*\}"] {
+            if let Ok(re) = Regex::new(pat) {
+                s = re.replace_all(&s, " ").to_string();
+            }
+        }
+        for pat in [
+            r"(?i)\b(prod\.?\s*by\s+[^\-\|]+|prod\.?\s+[^\-\|]+)",
+            r"(?i)\b(feat\.?|ft\.?|featuring)\s+[^\-\|]+",
+            r"(?i)\b(official\s*(audio|video|music\s*video|lyric\s*video)?|audio|slowed|reverb|sped\s*up|nightcore|bass\s*boosted|lyrics|hq|hd|free\s*dl|out\s*now)\b",
+            r"\+",
+        ] {
+            if let Ok(re) = Regex::new(pat) {
+                s = re.replace_all(&s, " ").to_string();
+            }
+        }
+        if let Ok(ws) = Regex::new(r"\s+") {
+            s = ws.replace_all(&s, " ").to_string();
+        }
+        s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | '|' | '•' | ':'))
+            .to_string()
+    }
 
+    fn clean_lyrics_query(raw_title: &str, raw_artist: &str) -> (String, String) {
+        let clean_raw = Self::clean_lyrics_noise(raw_title);
+        for sep in [" - ", " — ", " – ", " | "] {
+            if let Some(pos) = clean_raw.find(sep) {
+                let left = clean_raw[..pos].trim();
+                let right = clean_raw[pos + sep.len()..].trim();
+                if !left.is_empty() && !right.is_empty() {
+                    return (
+                        Self::clean_lyrics_noise(left),
+                        Self::clean_lyrics_noise(right),
+                    );
+                }
+            }
+        }
+        (Self::clean_lyrics_noise(raw_artist), clean_raw)
+    }
+
+    fn build_lrclib_result(rec: &Value, query: &str) -> Option<Value> {
+        let synced = rec
+            .get("syncedLyrics")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let plain = rec
+            .get("plainLyrics")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+
+        if synced.is_some() {
+            return Some(json!({
+                "syncedLyrics": synced,
+                "plainLyrics": plain,
+                "source": "LRCLIB • Синхронизировано",
+                "matchedQuery": query,
+                "isSynced": true
+            }));
+        }
+        if plain.is_some() {
+            return Some(json!({
+                "syncedLyrics": Value::Null,
+                "plainLyrics": plain,
+                "source": "LRCLIB • Текст песни",
+                "matchedQuery": query,
+                "isSynced": false
+            }));
+        }
+        None
+    }
+
+    async fn fetch_lrclib_direct(
+        &self,
+        artist: &str,
+        title: &str,
+        duration: f64,
+    ) -> Option<Value> {
+        let client = self.client.read().await.clone();
+        let mut params = vec![
+            ("artist_name".to_string(), artist.to_string()),
+            ("track_name".to_string(), title.to_string()),
+        ];
+        if duration > 15.0 {
+            params.push(("duration".to_string(), format!("{}", duration.round() as i64)));
+        }
+        let resp = client
+            .get("https://lrclib.net/api/get")
+            .header("User-Agent", "SoundCloudPlus-Desktop/1.1")
+            .query(&params)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let rec = resp.json::<Value>().await.ok()?;
+        Self::build_lrclib_result(&rec, &format!("{artist} - {title}"))
+    }
+
+    async fn fetch_lrclib_search(
+        &self,
+        query: &str,
+        duration: f64,
+        strict_tolerance: Option<f64>,
+    ) -> Option<Value> {
         let client = self.client.read().await.clone();
         let resp = client
             .get("https://lrclib.net/api/search")
-            .query(&[("q", q)])
+            .header("User-Agent", "SoundCloudPlus-Desktop/1.1")
+            .query(&[("q", query)])
             .send()
             .await
-            .map_err(|e| e.to_string())?;
-
+            .ok()?;
         if !resp.status().is_success() {
+            return None;
+        }
+        let items = resp.json::<Vec<Value>>().await.ok()?;
+        if items.is_empty() {
+            return None;
+        }
+
+        let mut candidates: Vec<Value> = if let Some(tol) = strict_tolerance {
+            if duration > 15.0 {
+                items
+                    .into_iter()
+                    .filter(|rec| {
+                        rec.get("duration")
+                            .and_then(|v| v.as_f64())
+                            .map(|d| (d - duration).abs() <= tol)
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            } else {
+                items
+            }
+        } else {
+            items
+        };
+
+        if candidates.is_empty() {
+            return None;
+        }
+
+        candidates.sort_by(|a, b| {
+            let a_sync = a
+                .get("syncedLyrics")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            let b_sync = b
+                .get("syncedLyrics")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if a_sync != b_sync {
+                return b_sync.cmp(&a_sync);
+            }
+            if duration > 15.0 {
+                let da = a
+                    .get("duration")
+                    .and_then(|v| v.as_f64())
+                    .map(|d| (d - duration).abs())
+                    .unwrap_or(9999.0);
+                let db = b
+                    .get("duration")
+                    .and_then(|v| v.as_f64())
+                    .map(|d| (d - duration).abs())
+                    .unwrap_or(9999.0);
+                return da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal);
+            }
+            std::cmp::Ordering::Equal
+        });
+
+        for rec in &candidates {
+            if let Some(built) = Self::build_lrclib_result(rec, query) {
+                return Some(built);
+            }
+        }
+        None
+    }
+
+    fn clean_genius_html_block(raw: &str) -> String {
+        let mut s = raw.to_string();
+        if let Ok(header_re) = Regex::new(r#"(?is)<div[^>]*data-exclude-from-selection="true"[^>]*>.*?</div>"#) {
+            s = header_re.replace_all(&s, "").to_string();
+        }
+        if let Ok(br_re) = Regex::new(r"(?i)<br\s*/?>") {
+            s = br_re.replace_all(&s, "\n").to_string();
+        }
+        if let Ok(block_re) = Regex::new(r"(?i)</p>|</div>") {
+            s = block_re.replace_all(&s, "\n").to_string();
+        }
+        if let Ok(tag_re) = Regex::new(r"<[^>]+>") {
+            s = tag_re.replace_all(&s, "").to_string();
+        }
+        for (k, v) in [
+            ("&amp;", "&"),
+            ("&quot;", "\""),
+            ("&#x27;", "'"),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&nbsp;", " "),
+        ] {
+            s = s.replace(k, v);
+        }
+        s
+    }
+
+    fn extract_genius_lyrics_from_html(html: &str) -> Option<String> {
+        let marker = r#"data-lyrics-container="true""#;
+        let mut chunks: Vec<String> = Vec::new();
+        let mut search_from = 0usize;
+
+        while let Some(rel) = html[search_from..].find(marker) {
+            let marker_end = search_from + rel + marker.len();
+            let Some(gt_rel) = html[marker_end..].find('>') else {
+                break;
+            };
+            let content_start = marker_end + gt_rel + 1;
+            let mut depth = 1i32;
+            let mut cursor = content_start;
+            let mut block_end: Option<usize> = None;
+
+            while cursor < html.len() && depth > 0 {
+                let tail = &html[cursor..];
+                let next_open = tail.find("<div").or_else(|| tail.find("<DIV"));
+                let next_close = tail.find("</div>").or_else(|| tail.find("</DIV>"));
+                let Some(close_rel) = next_close else {
+                    break;
+                };
+                if let Some(open_rel) = next_open {
+                    if open_rel < close_rel {
+                        depth += 1;
+                        cursor += open_rel + 4;
+                        continue;
+                    }
+                }
+                depth -= 1;
+                if depth == 0 {
+                    block_end = Some(cursor + close_rel);
+                }
+                cursor += close_rel + 6;
+            }
+
+            if let Some(end_idx) = block_end {
+                let raw_block = &html[content_start..end_idx];
+                let cleaned = Self::clean_genius_html_block(raw_block).trim().to_string();
+                if !cleaned.is_empty() {
+                    chunks.push(cleaned);
+                }
+                search_from = end_idx;
+            } else {
+                break;
+            }
+        }
+
+        if chunks.is_empty() {
+            return None;
+        }
+        let mut joined = chunks.join("\n\n");
+        if let Ok(nl_re) = Regex::new(r"\n{3,}") {
+            joined = nl_re.replace_all(&joined, "\n\n").to_string();
+        }
+        let joined = joined.trim().to_string();
+        if joined.is_empty() {
+            None
+        } else {
+            Some(joined)
+        }
+    }
+
+    async fn fetch_genius_lyrics(&self, query: &str) -> Option<Value> {
+        let client = self.client.read().await.clone();
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let resp = client
+            .get("https://genius.com/api/search/multi")
+            .header("User-Agent", ua)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+            .query(&[("per_page", "5"), ("q", query)])
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let json = resp.json::<Value>().await.ok()?;
+        let sections = json.get("response")?.get("sections")?.as_array()?;
+        let mut song_url: Option<String> = None;
+        'outer: for sec in sections {
+            if let Some(hits) = sec.get("hits").and_then(|v| v.as_array()) {
+                for hit in hits {
+                    if hit.get("type").and_then(|v| v.as_str()) == Some("song") {
+                        if let Some(u) = hit
+                            .get("result")
+                            .and_then(|r| r.get("url"))
+                            .and_then(|v| v.as_str())
+                        {
+                            song_url = Some(u.to_string());
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        let url = song_url?;
+        let page = client
+            .get(&url)
+            .header("User-Agent", ua)
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+            .send()
+            .await
+            .ok()?;
+        if !page.status().is_success() {
+            return None;
+        }
+        let html = page.text().await.ok()?;
+        let plain = Self::extract_genius_lyrics_from_html(&html)?;
+        Some(json!({
+            "syncedLyrics": Value::Null,
+            "plainLyrics": plain,
+            "source": "Genius • Текст песни",
+            "matchedQuery": query,
+            "isSynced": false
+        }))
+    }
+
+    async fn perform_lyrics_search(
+        &self,
+        artist: &str,
+        title: &str,
+        full_query: &str,
+        duration: f64,
+    ) -> Value {
+        let mut plain_fallback: Option<Value> = None;
+
+        // Шаг 1: LRCLIB (/api/get + /api/search + поиск только по названию)
+        if !artist.is_empty() && !title.is_empty() {
+            if let Some(direct) = self.fetch_lrclib_direct(artist, title, duration).await {
+                if direct.get("isSynced").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    return direct;
+                }
+                plain_fallback = Some(direct);
+            }
+        }
+
+        if !full_query.is_empty() {
+            if let Some(searched) = self.fetch_lrclib_search(full_query, duration, None).await {
+                if searched.get("isSynced").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    return searched;
+                }
+                if plain_fallback.is_none() {
+                    plain_fallback = Some(searched);
+                }
+            }
+        }
+
+        if !title.is_empty() && title.to_lowercase() != full_query.to_lowercase() {
+            let tol = if duration > 15.0 { Some(12.0) } else { None };
+            if let Some(title_only) = self.fetch_lrclib_search(title, duration, tol).await {
+                if title_only.get("isSynced").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    return title_only;
+                }
+                if plain_fallback.is_none() {
+                    plain_fallback = Some(title_only);
+                }
+            }
+        }
+
+        // Шаг 2: Фоллбэк на Genius (полный запрос -> только название)
+        if !full_query.is_empty() {
+            if let Some(genius) = self.fetch_genius_lyrics(full_query).await {
+                return genius;
+            }
+        }
+        if !title.is_empty() && title.to_lowercase() != full_query.to_lowercase() {
+            if let Some(genius) = self.fetch_genius_lyrics(title).await {
+                return genius;
+            }
+        }
+
+        plain_fallback.unwrap_or(Value::Null)
+    }
+
+    pub async fn fetch_lyrics(
+        &self,
+        artist: &str,
+        title: &str,
+        duration_sec: Option<f64>,
+    ) -> Result<Value, String> {
+        let (clean_artist, clean_title) = Self::clean_lyrics_query(title, artist);
+        let full_query = [clean_artist.as_str(), clean_title.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let effective_q = if full_query.is_empty() {
+            title.trim().to_string()
+        } else {
+            full_query
+        };
+        Ok(self
+            .perform_lyrics_search(
+                &clean_artist,
+                &clean_title,
+                &effective_q,
+                duration_sec.unwrap_or(0.0),
+            )
+            .await)
+    }
+
+    pub async fn search_lyrics_manual(&self, query: &str) -> Result<Value, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
             return Ok(Value::Null);
         }
-
-        let items = resp.json::<Vec<Value>>().await.unwrap_or_default();
-        // Приоритет — записи с syncedLyrics
-        if let Some(synced) = items
-            .iter()
-            .find(|it| it.get("syncedLyrics").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false))
-        {
-            return Ok(synced.clone());
-        }
-        if let Some(plain) = items
-            .iter()
-            .find(|it| it.get("plainLyrics").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false))
-        {
-            return Ok(plain.clone());
-        }
-        Ok(Value::Null)
+        let (clean_artist, clean_title) = Self::clean_lyrics_query(trimmed, "");
+        let effective_title = if clean_title.is_empty() {
+            trimmed.to_string()
+        } else {
+            clean_title
+        };
+        Ok(self
+            .perform_lyrics_search(&clean_artist, &effective_title, trimmed, 0.0)
+            .await)
     }
 
     // MARK: - Поиск топ-5 источников звука (SoundCloud + YouTube Official без ремиксов/битов)
