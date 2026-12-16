@@ -126,7 +126,7 @@ final class SoundCloudAPI: ObservableObject {
         }
     }
 
-    static func normalizeToken(_ raw: String) -> String {
+    nonisolated static func normalizeToken(_ raw: String) -> String {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         for prefix in ["OAuth ", "oauth ", "Bearer ", "bearer "] {
