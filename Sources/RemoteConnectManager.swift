@@ -667,6 +667,13 @@ final class RemoteConnectManager: ObservableObject {
             }
         }
 
+        if let singlesArr = obj["saved_singles"] as? [[String: Any]],
+           !singlesArr.isEmpty,
+           let singlesData = try? JSONSerialization.data(withJSONObject: singlesArr),
+           let decodedSingles = try? JSONDecoder().decode([SCPlaylist].self, from: singlesData) {
+            SoundCloudAPI.shared.mergeSyncedSavedSingles(decodedSingles)
+        }
+
         if isControllingRemote && activeDeviceID == updated.id {
             if Date() > volumeLockUntil {
                 withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.80)) {
@@ -716,6 +723,23 @@ final class RemoteConnectManager: ObservableObject {
         } else {
             player.showToast("Подключено к \(device.name)", icon: "laptopcomputer.and.iphone")
         }
+        pushSavedSinglesToPC()
+    }
+
+    func pushSavedSinglesToPC() {
+        let singles = SoundCloudAPI.shared.savedAlbums.filter { $0.id < 0 }.prefix(25)
+        guard !singles.isEmpty else { return }
+        let encoder = JSONEncoder()
+        guard let data = try? encoder.encode(Array(singles)),
+              let arr = try? JSONSerialization.jsonObject(with: data) else { return }
+        let payload: [String: Any] = [
+            "type": "cmd",
+            "id": UUID().uuidString,
+            "phone_name": UIDevice.current.name,
+            "action": "sync_saved_singles",
+            "singles": arr
+        ]
+        dispatchCommandDict(payload)
     }
 
     /// Перенос звука обратно с ПК на этот iPhone с сохранением точной секунды и очереди

@@ -1016,6 +1016,21 @@ final class SoundCloudAPI: ObservableObject {
             savedAlbums.insert(singleRelease, at: 0)
             savedAlbumIDs.insert(syntheticID)
             persistSavedAlbums(savedAlbums)
+            RemoteConnectManager.shared.pushSavedSinglesToPC()
+        }
+    }
+
+    func mergeSyncedSavedSingles(_ incoming: [SCPlaylist]) {
+        let removed = loadRemovedAlbumIDs()
+        var changed = false
+        for item in incoming where item.id < 0 {
+            guard !removed.contains(item.id), !savedAlbumIDs.contains(item.id) else { continue }
+            savedAlbums.insert(item, at: 0)
+            savedAlbumIDs.insert(item.id)
+            changed = true
+        }
+        if changed {
+            persistSavedAlbums(savedAlbums)
         }
     }
 

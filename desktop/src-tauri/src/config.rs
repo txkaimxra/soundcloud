@@ -35,6 +35,9 @@ pub struct AppConfig {
     pub saved_albums: Vec<serde_json::Value>,
     pub removed_album_ids: Vec<i64>,
     pub close_to_tray: bool,
+    pub discord_rpc_enabled: bool,
+    pub restore_taskbar_mini: bool,
+    pub last_session: Option<serde_json::Value>,
 }
 
 impl Default for AppConfig {
@@ -59,6 +62,9 @@ impl Default for AppConfig {
             saved_albums: Vec::new(),
             removed_album_ids: Vec::new(),
             close_to_tray: true,
+            discord_rpc_enabled: true,
+            restore_taskbar_mini: false,
+            last_session: None,
         }
     }
 }
@@ -66,6 +72,13 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn regenerate_code() -> String {
         generate_pair_code()
+    }
+
+    pub fn lyrics_cache_dir() -> PathBuf {
+        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("SoundCloudPlus").join("lyrics_cache");
+        let _ = fs::create_dir_all(&dir);
+        dir
     }
 
     pub fn config_path() -> PathBuf {

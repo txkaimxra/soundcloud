@@ -1397,12 +1397,69 @@ impl SoundCloudState {
         Value::Null
     }
 
+    fn lyrics_cache_file(track_id: i64) -> std::path::PathBuf {
+        AppConfig::lyrics_cache_dir().join(format!("lyrics_v3_{track_id}.json"))
+    }
+
+    fn load_cached_lyrics(track_id: i64) -> Option<Value> {
+        let path = Self::lyrics_cache_file(track_id);
+        let raw = std::fs::read_to_string(path).ok()?;
+        let val = serde_json::from_str::<Value>(&raw).ok()?;
+        if val.is_null() {
+            None
+        } else {
+            Some(val)
+        }
+    }
+
+    fn save_cached_lyrics(track_id: i64, val: &Value) {
+        if val.is_null() {
+            return;
+        }
+        if let Ok(raw) = serde_json::to_string(val) {
+            let _ = std::fs::write(Self::lyrics_cache_file(track_id), raw);
+        }
+    }
+
+    pub fn lyrics_cache_stats() -> Value {
+        let dir = AppConfig::lyrics_cache_dir();
+        let mut count: u64 = 0;
+        let mut bytes: u64 = 0;
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        count += 1;
+                        bytes += meta.len();
+                    }
+                }
+            }
+        }
+        json!({ "count": count, "bytes": bytes })
+    }
+
+    pub fn clear_lyrics_cache() -> Result<(), String> {
+        let dir = AppConfig::lyrics_cache_dir();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    }
+
     pub async fn fetch_lyrics(
         &self,
+        track_id: Option<i64>,
         artist: &str,
         title: &str,
         duration_sec: Option<f64>,
     ) -> Result<Value, String> {
+        if let Some(tid) = track_id {
+            if let Some(cached) = Self::load_cached_lyrics(tid) {
+                return Ok(cached);
+            }
+        }
         let (clean_artist, clean_title) = Self::clean_lyrics_query(title, artist);
         let full_query = [clean_artist.as_str(), clean_title.as_str()]
             .into_iter()
@@ -1414,17 +1471,25 @@ impl SoundCloudState {
         } else {
             full_query
         };
-        Ok(self
+        let res = self
             .perform_lyrics_search(
                 &clean_artist,
                 &clean_title,
                 &effective_q,
                 duration_sec.unwrap_or(0.0),
             )
-            .await)
+            .await;
+        if let Some(tid) = track_id {
+            Self::save_cached_lyrics(tid, &res);
+        }
+        Ok(res)
     }
 
-    pub async fn search_lyrics_manual(&self, query: &str) -> Result<Value, String> {
+    pub async fn search_lyrics_manual(
+        &self,
+        track_id: Option<i64>,
+        query: &str,
+    ) -> Result<Value, String> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return Ok(Value::Null);
@@ -1435,9 +1500,13 @@ impl SoundCloudState {
         } else {
             clean_title
         };
-        Ok(self
+        let res = self
             .perform_lyrics_search(&clean_artist, &effective_title, trimmed, 0.0)
-            .await)
+            .await;
+        if let Some(tid) = track_id {
+            Self::save_cached_lyrics(tid, &res);
+        }
+        Ok(res)
     }
 
     // MARK: - Поиск топ-5 источников звука (SoundCloud + YouTube Official без ремиксов/битов)

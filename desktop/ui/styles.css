@@ -298,30 +298,31 @@ html, body {
 }
 
 .page-title {
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 700;
-  letter-spacing: -0.025em;
-  margin-bottom: 20px;
+  letter-spacing: -0.028em;
+  line-height: 1.15;
+  margin-bottom: 18px;
 }
 
 .section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 26px 0 12px;
+  margin: 24px 0 11px;
 }
 .section-header h2 {
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 700;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.018em;
 }
-.section-header:first-of-type { margin-top: 8px; }
+.section-header:first-of-type { margin-top: 4px; }
 
 /* Cards Grid */
 .card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(162px, 1fr));
+  gap: 16px;
 }
 
 .card-row-scroll {
@@ -1466,6 +1467,227 @@ html[data-theme="light"] .toggle-row input.pill-switch {
 }
 .toggle-row input.pill-switch:checked::after {
   transform: translateX(18px);
+}
+
+/* Categorized Settings Modal */
+.modal-settings-card {
+  width: 100%;
+  max-width: 720px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+.settings-layout {
+  display: flex;
+  flex: 1;
+  min-height: 360px;
+  max-height: 60vh;
+  overflow: hidden;
+}
+.settings-nav {
+  width: 184px;
+  flex-shrink: 0;
+  padding: 12px 10px;
+  border-right: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+html[data-theme="light"] .settings-nav {
+  background: rgba(0, 0, 0, 0.03);
+}
+.settings-tab {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s var(--ease), color 0.14s;
+}
+.settings-tab:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.settings-tab.active {
+  background: var(--surface-hover);
+  color: var(--text);
+  font-weight: 600;
+}
+.settings-tab.active svg {
+  color: var(--accent);
+}
+.settings-panes {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 22px;
+}
+.settings-pane {
+  display: none;
+  animation: viewEnter 0.18s var(--ease) both;
+}
+.settings-pane.active {
+  display: block;
+}
+.cache-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Inline list filter bar */
+.list-filter-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  max-width: 300px;
+  margin-bottom: 14px;
+}
+.list-filter-bar svg {
+  position: absolute;
+  left: 11px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+.list-filter-bar input {
+  width: 100%;
+  height: 33px;
+  padding: 0 12px 0 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+.list-filter-bar input:focus {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+
+/* Right-click Context Menu */
+.ctx-menu {
+  position: fixed;
+  z-index: 950;
+  min-width: 210px;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(30, 30, 34, 0.94);
+  backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: viewEnter 0.14s var(--ease) both;
+}
+html[data-theme="light"] .ctx-menu {
+  background: rgba(250, 250, 252, 0.95);
+  border-color: rgba(0, 0, 0, 0.1);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16);
+}
+.ctx-menu button {
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.ctx-menu button:hover {
+  background: var(--accent);
+  color: #FFF;
+}
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+/* Queue Drag & Drop + Remove */
+.queue-row {
+  position: relative;
+}
+.queue-row.dragging {
+  opacity: 0.4;
+}
+.queue-row.drag-over {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.queue-rm-btn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s, background 0.14s, color 0.14s;
+  flex-shrink: 0;
+}
+.queue-row:hover .queue-rm-btn {
+  opacity: 1;
+}
+.queue-rm-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* Refined Apple-like typography polish */
+.card-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.008em;
+}
+.card-sub {
+  font-size: 12.5px;
+}
+.track-row-title {
+  font-size: 14px;
+  font-weight: 450;
+}
+.track-row.playing .track-row-title {
+  font-weight: 600;
+}
+.track-row-artist {
+  font-size: 12.5px;
+}
+.release-title {
+  letter-spacing: -0.025em;
+}
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+html[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.16);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .ping-row {

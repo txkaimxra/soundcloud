@@ -1,10 +1,13 @@
 mod config;
+mod discord_rpc;
 mod remote_connect;
+mod single_instance;
 mod soundcloud;
 mod stream_proxy;
 mod taskbar_widget;
 
 use config::AppConfig;
+use discord_rpc::{DiscordPresencePayload, DiscordRpcState};
 use remote_connect::{ConnectInfo, RemoteConnectState};
 use serde_json::Value;
 use soundcloud::{AudioSourceCandidate, PingResult, ResolvedStream, SoundCloudState};
@@ -179,20 +182,57 @@ async fn sc_resolve_stream(
 
 #[tauri::command]
 async fn sc_fetch_lyrics(
+    track_id: Option<i64>,
     artist: String,
     title: String,
     duration_sec: Option<f64>,
     state: State<'_, Arc<SoundCloudState>>,
 ) -> Result<Value, String> {
-    state.fetch_lyrics(&artist, &title, duration_sec).await
+    state.fetch_lyrics(track_id, &artist, &title, duration_sec).await
 }
 
 #[tauri::command]
 async fn sc_search_lyrics_manual(
+    track_id: Option<i64>,
     query: String,
     state: State<'_, Arc<SoundCloudState>>,
 ) -> Result<Value, String> {
-    state.search_lyrics_manual(&query).await
+    state.search_lyrics_manual(track_id, &query).await
+}
+
+#[tauri::command]
+fn get_cache_stats() -> Value {
+    SoundCloudState::lyrics_cache_stats()
+}
+
+#[tauri::command]
+fn clear_lyrics_cache() -> Result<(), String> {
+    SoundCloudState::clear_lyrics_cache()
+}
+
+#[tauri::command]
+async fn save_playback_session(
+    session: Option<Value>,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<(), String> {
+    let mut cfg = state.config.read().await.clone();
+    cfg.last_session = session;
+    cfg.save()?;
+    *state.config.write().await = cfg;
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_discord_rpc(
+    payload: DiscordPresencePayload,
+    rpc: State<'_, Arc<DiscordRpcState>>,
+) -> Result<(), String> {
+    let rpc_arc = rpc.inner().clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        rpc_arc.update_blocking(payload);
+    })
+    .await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -353,10 +393,12 @@ fn connect_poll_cmds(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    single_instance::ensure_single_instance();
     let cfg = AppConfig::load();
     let connect_state = Arc::new(RemoteConnectState::new(&cfg.oauth_token, &cfg.connect_code));
     let sc_state = Arc::new(SoundCloudState::new(cfg));
     let mini_bridge = Arc::new(MiniBridge::default());
+    let discord_rpc = Arc::new(DiscordRpcState::default());
     let sc_for_proxy = sc_state.clone();
     let connect_for_setup = connect_state.clone();
 
@@ -364,6 +406,7 @@ pub fn run() {
         .manage(sc_state)
         .manage(mini_bridge)
         .manage(connect_state)
+        .manage(discord_rpc)
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -462,6 +505,10 @@ pub fn run() {
             sc_resolve_stream,
             sc_fetch_lyrics,
             sc_search_lyrics_manual,
+            get_cache_stats,
+            clear_lyrics_cache,
+            save_playback_session,
+            update_discord_rpc,
             sc_find_audio_sources,
             toggle_taskbar_mini,
             push_mini_state,
