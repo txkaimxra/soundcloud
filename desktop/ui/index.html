@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SoundCloud+</title>
+  <title>Cloud X</title>
   <link rel="stylesheet" href="styles.css" />
   <script src="hls.min.js"></script>
 </head>
@@ -18,7 +18,7 @@
         <button id="btn-forward" class="nav-circle-btn" title="Вперёд" disabled>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M5.5 3.2L10.3 8l-4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
-        <span class="titlebar-brand" data-tauri-drag-region>SoundCloud+</span>
+        <span class="titlebar-brand" data-tauri-drag-region>Cloud X</span>
       </div>
       <div class="titlebar-drag" data-tauri-drag-region></div>
       <div class="titlebar-controls">
@@ -125,7 +125,7 @@
         </button>
         <div class="player-track-meta">
           <button id="player-title" class="player-title-link" title="Открыть альбом / сингл">Не исполняется</button>
-          <button id="player-artist" class="player-artist-link" title="Открыть страницу артиста">SoundCloud+</button>
+          <button id="player-artist" class="player-artist-link" title="Открыть страницу артиста">Cloud X</button>
         </div>
         <button id="btn-like" class="icon-btn" title="Любимый трек" disabled>
           <svg viewBox="0 0 20 20" width="17" height="17"><path d="M10 17.2l-1.2-1.1C4.5 12.2 2 9.9 2 6.8 2 4.4 3.9 2.6 6.2 2.6c1.4 0 2.8.7 3.8 1.8 1-1.1 2.4-1.8 3.8-1.8 2.3 0 4.2 1.8 4.2 4.2 0 3.1-2.5 5.4-6.8 9.3L10 17.2z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
@@ -212,7 +212,7 @@
         </div>
         <div class="np-meta">
           <button id="np-title" class="np-title-btn">Не исполняется</button>
-          <button id="np-artist" class="np-artist-btn">SoundCloud+</button>
+          <button id="np-artist" class="np-artist-btn">Cloud X</button>
         </div>
         <div class="np-controls-box">
           <div class="scrubber-row np-scrubber-row">
@@ -281,9 +281,12 @@
           <div class="settings-pane active" data-spane="account">
             <section class="settings-group">
               <h3>Аккаунт SoundCloud</h3>
-              <label class="field-label">OAuth-токен (cookie <code>oauth_token</code> с soundcloud.com)</label>
-              <input id="cfg-token" class="text-input" type="password" placeholder="2-298422-..." />
-              <div class="field-hint">Войдите на soundcloud.com в браузере → DevTools (F12) → Application → Cookies → скопируйте значение <code>oauth_token</code>.</div>
+              <div id="settings-account-card" class="field-hint" style="margin-top:0;margin-bottom:14px">Войдите через официальное окно SoundCloud — токен сохранится автоматически, без ручного копирования.</div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <button id="btn-sc-web-login" class="btn-primary">Войти через SoundCloud</button>
+                <button id="btn-sc-logout" class="btn-secondary hidden">Выйти из аккаунта</button>
+              </div>
+              <div class="field-hint" style="margin-top:12px">Cloud X 2.0.0 • Если SoundCloud недоступен в вашей сети, сначала включите прокси во вкладке «Сеть и прокси».</div>
             </section>
           </div>
 
@@ -371,7 +374,7 @@
               <div class="field-hint">Отображает название трека, артиста, обложку и прогресс («Слушает SoundCloud+») напрямую через локальный Discord IPC.</div>
             </section>
             <section class="settings-group">
-              <h3>SoundCloud+ Connect (iPhone ↔ ПК)</h3>
+              <h3>Cloud X Connect (iPhone ↔ ПК)</h3>
               <div class="field-hint" style="margin-top:0;margin-bottom:12px">Управление ПК с телефона, передача трека с точной секунды и синхронизация сохранённых синглов.</div>
               <button id="btn-settings-open-connect" class="btn-secondary">Открыть Connect и код сопряжения</button>
             </section>
@@ -381,7 +384,7 @@
             <section class="settings-group">
               <h3>Окно и панель задач</h3>
               <label class="toggle-row">
-                <span>При нажатии кнопки «Закрыть» сворачивать окно SoundCloud+</span>
+                <span>При нажатии кнопки «Закрыть» сворачивать окно Cloud X</span>
                 <input id="cfg-close-to-tray" class="pill-switch" type="checkbox" />
               </label>
               <label class="toggle-row" style="margin-top:14px">
@@ -517,7 +520,7 @@
   <div id="modal-connect" class="modal-backdrop">
     <div class="modal-card">
       <div class="modal-header">
-        <h2>SoundCloud+ Connect</h2>
+        <h2>Cloud X Connect</h2>
         <button class="icon-btn-sm modal-close" data-close="modal-connect">✕</button>
       </div>
       <div class="modal-body">

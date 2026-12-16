@@ -24,7 +24,6 @@ enum AppIconOption: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Имя для `UIApplication.shared.setAlternateIconName(...)` (`nil` = основная иконка)
     var alternateIconName: String? {
         switch self {
         case .classic: return nil
@@ -52,41 +51,191 @@ enum AppIconOption: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Главный экран Настроек по категориям (в стиле iOS Settings / Telegram)
+
 struct SettingsSheetView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var systemScheme
 
     @ObservedObject private var api = SoundCloudAPI.shared
     @ObservedObject private var proxy = ProxyURLSessionManager.shared
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var cache = OfflineCacheManager.shared
+    @ObservedObject private var connect = RemoteConnectManager.shared
 
     @State private var showWebAuthSheet: Bool = false
     @State private var isAuthenticating: Bool = false
-    @State private var authStatusMessage: String?
-    @State private var authStatusIsError: Bool = false
-
-    @State private var selectedAppIcon: AppIconOption = .classic
-    @State private var iconChangeError: String?
-
-    @State private var isCheckingPing: Bool = false
-    @State private var pingResult: ProxyCheckResult?
-
-    @State private var showClearCacheConfirmation: Bool = false
-    @State private var showEqualizerSheet: Bool = false
     @State private var showConnectSheet: Bool = false
 
     var body: some View {
         NavigationStack {
-            Form {
-                accountSection
-                connectDevicesSection
-                networkAndProxySection
-                appearanceSection
-                audioAndStorageSection
+            List {
+                // Верхняя карточка профиля или быстрый вход
+                Section {
+                    if let user = api.currentUser {
+                        NavigationLink {
+                            AccountSettingsSubView(onSignedIn: { dismiss() })
+                        } label: {
+                            HStack(spacing: 14) {
+                                ArtistAvatarView(
+                                    url: user.highResAvatarURL,
+                                    name: user.displayName,
+                                    size: 54
+                                )
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(user.displayName)
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundStyle(.primary)
+                                    HStack(spacing: 6) {
+                                        Text(user.subscriptionDisplayTitle)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(user.isGoPlusSubscriber ? Color.white : theme.accentColor)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 2)
+                                            .background(
+                                                Capsule().fill(
+                                                    user.isGoPlusSubscriber ? theme.accentColor : theme.accentColor.opacity(0.14)
+                                                )
+                                            )
+                                        Text("SoundCloud")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "cloud.fill")
+                                    .font(.system(size: 24, weight: .semibold))
+                                    .foregroundStyle(theme.accentColor)
+                                    .frame(width: 44, height: 44)
+                                    .background(Circle().fill(theme.accentColor.opacity(0.14)))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Войдите в Cloud X")
+                                        .font(.system(size: 17, weight: .bold))
+                                    Text("Лайки, плейлисты, лента и Explicit-релизы")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Button {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                showWebAuthSheet = true
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if isAuthenticating {
+                                        ProgressView().tint(.white)
+                                    } else {
+                                        Image(systemName: "arrow.right.circle.fill")
+                                            .font(.system(size: 16, weight: .semibold))
+                                    }
+                                    Text("Войти через SoundCloud")
+                                        .font(.system(size: 15, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .fill(theme.accentColor)
+                                )
+                            }
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
+                            .disabled(isAuthenticating || showWebAuthSheet)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                // Основные категории
+                Section {
+                    NavigationLink {
+                        AccountSettingsSubView(onSignedIn: { dismiss() })
+                    } label: {
+                        SettingsCategoryRow(
+                            icon: "person.crop.circle.fill",
+                            color: .blue,
+                            title: "Аккаунт",
+                            subtitle: api.currentUser?.displayName ?? "Не выполнен вход"
+                        )
+                    }
+
+                    Button {
+                        showConnectSheet = true
+                    } label: {
+                        HStack {
+                            SettingsCategoryRow(
+                                icon: "laptopcomputer.and.iphone",
+                                color: connect.isControllingRemote ? .green : .indigo,
+                                title: "Cloud X Connect",
+                                subtitle: connect.isControllingRemote
+                                    ? "Активно: \(connect.activeDeviceDisplayName ?? "ПК")"
+                                    : "Синхронизация с ПК"
+                            )
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+
+                    NavigationLink {
+                        NetworkSettingsSubView()
+                    } label: {
+                        SettingsCategoryRow(
+                            icon: "network",
+                            color: .teal,
+                            title: "Сеть и прокси",
+                            subtitle: proxy.isEnabled ? "\(proxy.proxyType.title) • Вкл" : "Напрямую"
+                        )
+                    }
+                }
+
+                // Оформление, Звук, Память
+                Section {
+                    NavigationLink {
+                        AppearanceSettingsSubView()
+                    } label: {
+                        SettingsCategoryRow(
+                            icon: "paintbrush.fill",
+                            color: .pink,
+                            title: "Оформление",
+                            subtitle: "\(theme.themeMode.title) • Иконка и акценты"
+                        )
+                    }
+
+                    NavigationLink {
+                        AudioSettingsSubView()
+                    } label: {
+                        SettingsCategoryRow(
+                            icon: "slider.vertical.3",
+                            color: .orange,
+                            title: "Звук и эквалайзер",
+                            subtitle: equalizerSummaryText
+                        )
+                    }
+
+                    NavigationLink {
+                        StorageSettingsSubView()
+                    } label: {
+                        SettingsCategoryRow(
+                            icon: "internaldrive.fill",
+                            color: .gray,
+                            title: "Память и кэш",
+                            subtitle: cache.formattedCacheSize
+                        )
+                    }
+                } footer: {
+                    Text("Cloud X 2.0.0 • Чистый динамический диапазон без нормализации громкости.")
+                        .padding(.top, 4)
+                }
             }
-            .navigationTitle("Cloud X")
+            .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -97,470 +246,20 @@ struct SettingsSheetView: View {
                 }
             }
             .onAppear {
-                selectedAppIcon = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
                 cache.recalculateCacheSize()
             }
             .sheet(isPresented: $showWebAuthSheet) {
                 SoundCloudAuthSheetView { extractedToken in
-                    handleExtractedOAuthToken(extractedToken)
+                    handleQuickSignIn(extractedToken)
                 }
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
-            }
-            .sheet(isPresented: $showEqualizerSheet) {
-                EqualizerSheetView()
-                    .preferredColorScheme(theme.themeMode.preferredColorScheme)
-                    .tint(theme.accentColor)
             }
             .sheet(isPresented: $showConnectSheet) {
                 ConnectDevicesSheetView()
                     .preferredColorScheme(theme.themeMode.preferredColorScheme)
                     .tint(theme.accentColor)
             }
-            .confirmationDialog(
-                "Очистить весь офлайн-кэш?",
-                isPresented: $showClearCacheConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Удалить все скачанные треки", role: .destructive) {
-                    cache.clearAllCache()
-                }
-                Button("Отмена", role: .cancel) {}
-            } message: {
-                Text("Скачанные и автокэшированные треки будут удалены с устройства. Ваши лайки и плейлисты в SoundCloud сохранятся.")
-            }
-        }
-    }
-
-    // MARK: - 1. Аккаунт SoundCloud
-
-    private var accountSection: some View {
-        Section {
-            if let user = api.currentUser {
-                HStack(spacing: 14) {
-                    ArtistAvatarView(
-                        url: user.highResAvatarURL,
-                        name: user.displayName,
-                        size: 52
-                    )
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(user.displayName)
-                            .font(.system(size: 17, weight: .bold))
-
-                        HStack(spacing: 6) {
-                            Text("Подписка:")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                            Text(user.subscriptionDisplayTitle)
-                                .font(.system(size: 12, weight: .semibold))
-                                .lineLimit(1)
-                                .fixedSize()
-                                .foregroundStyle(user.isGoPlusSubscriber ? Color.white : theme.accentColor)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule().fill(
-                                        user.isGoPlusSubscriber ? theme.accentColor : theme.accentColor.opacity(0.14)
-                                    )
-                                )
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-
-            Button {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                authStatusMessage = nil
-                showWebAuthSheet = true
-            } label: {
-                HStack(spacing: 10) {
-                    if isAuthenticating {
-                        ProgressView()
-                            .tint(.white)
-                    } else {
-                        Image(systemName: "cloud.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                    }
-                    Text(api.isAuthenticated ? "Переподключить SoundCloud" : "Войти через SoundCloud")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(theme.accentColor)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
-                        )
-                )
-            }
-            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
-            .disabled(isAuthenticating || showWebAuthSheet)
-            .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
-
-            if let authStatusMessage {
-                Text(authStatusMessage)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(authStatusIsError ? Color.red : Color.green)
-            }
-
-            if api.isAuthenticated {
-                Button(role: .destructive) {
-                    api.logout()
-                    authStatusMessage = "Вы вышли из аккаунта. Сессия и cookies очищены."
-                    authStatusIsError = false
-                } label: {
-                    Text("Выйти из аккаунта")
-                }
-            }
-        } header: {
-            Text("Аккаунт SoundCloud")
-        } footer: {
-            Text("Cloud X 2.0.0 • Авторизация проходит напрямую через страницу SoundCloud. Токен сохраняется в защищённой связке ключей iOS Keychain.")
-        }
-    }
-
-    // MARK: - 1.5. SoundCloud+ Connect (Управление ПК с iPhone)
-
-    private var connectDevicesSection: some View {
-        Section {
-            Button {
-                showConnectSheet = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "laptopcomputer.and.iphone")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(RemoteConnectManager.shared.isControllingRemote ? Color.green : theme.accentColor)
-                        .frame(width: 28)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Устройства Cloud X Connect")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.primary)
-                        Text(
-                            RemoteConnectManager.shared.isControllingRemote
-                                ? "Активно: \(RemoteConnectManager.shared.activeDeviceDisplayName ?? "ПК Windows")"
-                                : "Управление воспроизведением на ПК по Wi-Fi и через интернет"
-                        )
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-        } header: {
-            Text("Синхронизация с ПК")
-        }
-    }
-
-    // MARK: - 2. Сеть и Прокси (SOCKS5 / HTTP)
-
-    private var networkAndProxySection: some View {
-        Section {
-            Toggle("Использовать встроенный прокси", isOn: $proxy.isEnabled)
-
-            if proxy.isEnabled {
-                Picker("Протокол", selection: $proxy.proxyType) {
-                    ForEach(ProxyProtocolType.allCases) { proto in
-                        Text(proto.title).tag(proto)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                HStack {
-                    Text("Сервер")
-                        .frame(width: 84, alignment: .leading)
-                    TextField("127.0.0.1 или proxy.example.com", text: $proxy.host)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                }
-
-                HStack {
-                    Text("Порт")
-                        .frame(width: 84, alignment: .leading)
-                    TextField("1080", text: $proxy.portString)
-                        .keyboardType(.numberPad)
-                        .monospacedDigit()
-                }
-
-                HStack {
-                    Text("Логин")
-                        .frame(width: 84, alignment: .leading)
-                    TextField("Необязательно", text: $proxy.username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                HStack {
-                    Text("Пароль")
-                        .frame(width: 84, alignment: .leading)
-                    SecureField("Необязательно", text: $proxy.password)
-                        .textInputAutocapitalization(.never)
-                }
-            }
-
-            Button {
-                runPingCheck()
-            } label: {
-                HStack(spacing: 10) {
-                    if isCheckingPing {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "network")
-                    }
-                    Text("Проверить подключение")
-                        .fontWeight(.semibold)
-                }
-            }
-            .disabled(isCheckingPing)
-
-            if let pingResult {
-                HStack(spacing: 8) {
-                    Image(systemName: pingResult.success ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                        .foregroundStyle(pingResult.success ? Color.green : Color.red)
-                    Text(pingResult.message)
-                        .font(.system(size: 13, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(pingResult.success ? Color.green : Color.red)
-                }
-            }
-        } header: {
-            Text("Сеть и Прокси")
-        } footer: {
-            Text("Через встроенный прокси работают запросы к API, обложки, автокэширование и потоковое воспроизведение аудио.")
-        }
-    }
-
-    // MARK: - 3. Оформление (Тема + Быстрые свотчи + Свой цвет акцента ColorPicker)
-
-    private var appearanceSection: some View {
-        Section("Оформление") {
-            Picker("Тема интерфейса", selection: $theme.themeMode) {
-                ForEach(AppThemeMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Быстрые акценты")
-                        .font(.system(size: 15))
-                    Spacer()
-                    Text(theme.accentHex.uppercased())
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 6) {
-                    ForEach(AppAccentColor.allCases) { item in
-                        let isSelected = theme.isSwatchSelected(item)
-                        Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
-                                theme.selectSwatch(item)
-                            }
-                        } label: {
-                            VStack(spacing: 6) {
-                                ZStack {
-                                    Circle()
-                                        .fill(item.color)
-                                        .frame(width: 28, height: 28)
-                                        .overlay {
-                                            if isSelected {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 12, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                            }
-                                        }
-
-                                    if isSelected {
-                                        Circle()
-                                            .strokeBorder(item.color.opacity(0.45), lineWidth: 2.2)
-                                            .frame(width: 36, height: 36)
-                                    }
-                                }
-                                .frame(height: 36)
-
-                                Text(item.title)
-                                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? item.color : Color.primary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
-                    }
-                }
-            }
-            .padding(.vertical, 4)
-
-            ColorPicker("Свой цвет акцента", selection: $theme.customColor, supportsOpacity: false)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Иконка приложения")
-                    .font(.system(size: 15))
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
-                        ForEach(AppIconOption.allCases) { option in
-                            let isSelected = selectedAppIcon == option
-                            Button {
-                                applyAppIcon(option)
-                            } label: {
-                                VStack(spacing: 7) {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        Image(option.previewAssetName)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 60, height: 60)
-                                            .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 13.5, style: .continuous)
-                                                    .strokeBorder(
-                                                        isSelected ? theme.accentColor : Color.primary.opacity(0.14),
-                                                        lineWidth: isSelected ? 2.5 : 0.6
-                                                    )
-                                            )
-                                            .shadow(
-                                                color: Color.black.opacity(isSelected ? 0.24 : 0.10),
-                                                radius: isSelected ? 8 : 3,
-                                                y: 3
-                                            )
-
-                                        if isSelected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 17, weight: .bold))
-                                                .foregroundStyle(.white, theme.accentColor)
-                                                .offset(x: 4, y: 4)
-                                        }
-                                    }
-                                    .frame(width: 64, height: 64)
-
-                                    Text(option.title)
-                                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? theme.accentColor : Color.primary)
-                                        .lineLimit(1)
-                                }
-                                .frame(width: 70)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 2)
-                }
-
-                if let iconChangeError {
-                    Text(iconChangeError)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
-                }
-            }
-            .padding(.vertical, 4)
-
-            Picker("Стиль обложки в плеере", selection: $theme.artworkStyle) {
-                ForEach(PlayerArtworkStyle.allCases) { style in
-                    Text(style.title).tag(style)
-                }
-            }
-
-            Picker("Стиль перемотки", selection: $theme.scrubberStyle) {
-                ForEach(PlayerScrubberStyle.allCases) { style in
-                    Text(style.title).tag(style)
-                }
-            }
-        }
-    }
-
-    // MARK: - 4. Звук, Эквалайзер, Кроссфейд, Автокэш и Память
-
-    private var audioAndStorageSection: some View {
-        Section {
-            Button {
-                showEqualizerSheet = true
-            } label: {
-                HStack {
-                    Label("Эквалайзер и звук", systemImage: "slider.vertical.3")
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text(equalizerSummaryText)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-
-            Picker("Качество потока", selection: $theme.qualityPreference) {
-                ForEach(AudioQualityPreference.allCases) { pref in
-                    Text(pref.title)
-                        .lineLimit(1)
-                        .tag(pref)
-                }
-            }
-
-            Picker("Кроссфейд", selection: $player.crossfadeDuration) {
-                ForEach(CrossfadeDuration.allCases) { option in
-                    Text(option.title).tag(option)
-                }
-            }
-
-            Picker("Скорость и тон", selection: $player.speedPreset) {
-                ForEach(PlaybackSpeedPreset.allCases) { speed in
-                    Text(speed.fullTitle).tag(speed)
-                }
-            }
-
-            Toggle("Кэшировать прослушанные треки", isOn: $cache.autoCacheEnabled)
-
-            Picker("Лимит кэша", selection: $cache.cacheSizeLimit) {
-                ForEach(CacheSizeLimit.allCases) { limit in
-                    Text(limit.title).tag(limit)
-                }
-            }
-
-            NavigationLink {
-                CachedTracksListView()
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Закэшированные треки")
-                        Text(TimeFormatter.russianTrackCount(cache.cachedRecords.count))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(cache.formattedCacheSize)
-                        .font(.system(size: 15, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Button(role: .destructive) {
-                showClearCacheConfirmation = true
-            } label: {
-                Label("Очистить офлайн-кэш", systemImage: "trash")
-            }
-            .disabled(cache.totalCacheBytes == 0 && cache.cachedRecords.isEmpty)
-        } header: {
-            Text("Звук и Память")
-        } footer: {
-            Text("Нормализация громкости отключена — музыка воспроизводится с полным динамическим диапазоном.")
         }
     }
 
@@ -572,12 +271,168 @@ struct SettingsSheetView: View {
         if player.preampGainDB > 0.1 {
             parts.append(String(format: "+%.1f дБ", player.preampGainDB))
         }
-        return parts.isEmpty ? "Выкл" : parts.joined(separator: " • ")
+        return parts.isEmpty ? theme.qualityPreference.title : parts.joined(separator: " • ")
     }
 
-    // MARK: - Действия
+    private func handleQuickSignIn(_ token: String) {
+        guard !isAuthenticating else { return }
+        isAuthenticating = true
+        Task {
+            do {
+                try await api.updateOAuthToken(token)
+                AppRouter.shared.switchToTab(.stream)
+                dismiss()
+            } catch {}
+            isAuthenticating = false
+        }
+    }
+}
 
-    private func handleExtractedOAuthToken(_ rawToken: String) {
+// MARK: - Единая строка категории в стиле iOS Settings
+
+private struct SettingsCategoryRow: View {
+    let icon: String
+    let color: Color
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        HStack(spacing: 13) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(color.gradient)
+                    .frame(width: 30, height: 30)
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Подэкран 1: Аккаунт SoundCloud
+
+private struct AccountSettingsSubView: View {
+    @ObservedObject private var api = SoundCloudAPI.shared
+    @ObservedObject private var theme = ThemeManager.shared
+
+    let onSignedIn: () -> Void
+
+    @State private var showWebAuthSheet: Bool = false
+    @State private var isAuthenticating: Bool = false
+    @State private var authStatusMessage: String?
+    @State private var authStatusIsError: Bool = false
+
+    var body: some View {
+        Form {
+            Section {
+                if let user = api.currentUser {
+                    HStack(spacing: 14) {
+                        ArtistAvatarView(
+                            url: user.highResAvatarURL,
+                            name: user.displayName,
+                            size: 56
+                        )
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(user.displayName)
+                                .font(.system(size: 18, weight: .bold))
+
+                            HStack(spacing: 6) {
+                                Text("Подписка:")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                                Text(user.subscriptionDisplayTitle)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .foregroundStyle(user.isGoPlusSubscriber ? Color.white : theme.accentColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule().fill(
+                                            user.isGoPlusSubscriber ? theme.accentColor : theme.accentColor.opacity(0.14)
+                                        )
+                                    )
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    authStatusMessage = nil
+                    showWebAuthSheet = true
+                } label: {
+                    HStack(spacing: 10) {
+                        if isAuthenticating {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "cloud.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                        }
+                        Text(api.isAuthenticated ? "Переподключить SoundCloud" : "Войти через SoundCloud")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(theme.accentColor)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
+                            )
+                    )
+                }
+                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
+                .disabled(isAuthenticating || showWebAuthSheet)
+                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+
+                if let authStatusMessage {
+                    Text(authStatusMessage)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(authStatusIsError ? Color.red : Color.green)
+                }
+
+                if api.isAuthenticated {
+                    Button(role: .destructive) {
+                        api.logout()
+                        authStatusMessage = "Вы вышли из аккаунта. Токен и cookies очищены."
+                        authStatusIsError = false
+                    } label: {
+                        Text("Выйти из аккаунта")
+                    }
+                }
+            } footer: {
+                Text("Авторизация проходит напрямую через страницу SoundCloud. Токен хранится в защищённой связке ключей iOS Keychain.")
+            }
+        }
+        .navigationTitle("Аккаунт")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showWebAuthSheet) {
+            SoundCloudAuthSheetView { extractedToken in
+                handleToken(extractedToken)
+            }
+            .preferredColorScheme(theme.themeMode.preferredColorScheme)
+            .tint(theme.accentColor)
+        }
+    }
+
+    private func handleToken(_ rawToken: String) {
         guard !isAuthenticating else { return }
         isAuthenticating = true
         authStatusMessage = nil
@@ -585,16 +440,273 @@ struct SettingsSheetView: View {
             do {
                 try await api.updateOAuthToken(rawToken)
                 if let user = api.currentUser {
-                    authStatusMessage = "Успешный вход: \(user.displayName) (\(user.subscriptionDisplayTitle))"
+                    authStatusMessage = "Успешный вход: \(user.displayName)"
                     authStatusIsError = false
                 }
                 AppRouter.shared.switchToTab(.stream)
-                dismiss()
+                onSignedIn()
             } catch {
                 authStatusMessage = error.localizedDescription
                 authStatusIsError = true
             }
             isAuthenticating = false
+        }
+    }
+}
+
+// MARK: - Подэкран 2: Сеть и Прокси
+
+private struct NetworkSettingsSubView: View {
+    @ObservedObject private var proxy = ProxyURLSessionManager.shared
+
+    @State private var isCheckingPing: Bool = false
+    @State private var pingResult: ProxyCheckResult?
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Использовать встроенный прокси", isOn: $proxy.isEnabled)
+
+                if proxy.isEnabled {
+                    Picker("Протокол", selection: $proxy.proxyType) {
+                        ForEach(ProxyProtocolType.allCases) { proto in
+                            Text(proto.title).tag(proto)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    HStack {
+                        Text("Сервер")
+                            .frame(width: 84, alignment: .leading)
+                        TextField("127.0.0.1 или proxy.example.com", text: $proxy.host)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
+
+                    HStack {
+                        Text("Порт")
+                            .frame(width: 84, alignment: .leading)
+                        TextField("1080", text: $proxy.portString)
+                            .keyboardType(.numberPad)
+                            .monospacedDigit()
+                    }
+
+                    HStack {
+                        Text("Логин")
+                            .frame(width: 84, alignment: .leading)
+                        TextField("Необязательно", text: $proxy.username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+
+                    HStack {
+                        Text("Пароль")
+                            .frame(width: 84, alignment: .leading)
+                        SecureField("Необязательно", text: $proxy.password)
+                            .textInputAutocapitalization(.never)
+                    }
+                }
+
+                Button {
+                    runPingCheck()
+                } label: {
+                    HStack(spacing: 10) {
+                        if isCheckingPing {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "network")
+                        }
+                        Text("Проверить подключение")
+                            .fontWeight(.semibold)
+                    }
+                }
+                .disabled(isCheckingPing)
+
+                if let pingResult {
+                    HStack(spacing: 8) {
+                        Image(systemName: pingResult.success ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                            .foregroundStyle(pingResult.success ? Color.green : Color.red)
+                        Text(pingResult.message)
+                            .font(.system(size: 13, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(pingResult.success ? Color.green : Color.red)
+                    }
+                }
+            } footer: {
+                Text("Через встроенный прокси работают окно входа SoundCloud, запросы к API, обложки и потоковое воспроизведение аудио.")
+            }
+        }
+        .navigationTitle("Сеть и прокси")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func runPingCheck() {
+        isCheckingPing = true
+        pingResult = nil
+        Task {
+            let result = await proxy.checkPingToSoundCloud()
+            pingResult = result
+            isCheckingPing = false
+        }
+    }
+}
+
+// MARK: - Подэкран 3: Оформление (Тема, Акценты, Иконки 60x60 в 1 строку, Плеер)
+
+private struct AppearanceSettingsSubView: View {
+    @ObservedObject private var theme = ThemeManager.shared
+
+    @State private var selectedAppIcon: AppIconOption = .classic
+    @State private var iconChangeError: String?
+
+    var body: some View {
+        Form {
+            Section("Иконка приложения") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(AppIconOption.allCases) { option in
+                                let isSelected = selectedAppIcon == option
+                                Button {
+                                    applyAppIcon(option)
+                                } label: {
+                                    VStack(spacing: 7) {
+                                        ZStack(alignment: .bottomTrailing) {
+                                            Image(option.previewAssetName)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 60, height: 60)
+                                                .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 13.5, style: .continuous)
+                                                        .strokeBorder(
+                                                            isSelected ? theme.accentColor : Color.primary.opacity(0.14),
+                                                            lineWidth: isSelected ? 2.5 : 0.6
+                                                        )
+                                                )
+                                                .shadow(
+                                                    color: Color.black.opacity(isSelected ? 0.24 : 0.10),
+                                                    radius: isSelected ? 8 : 3,
+                                                    y: 3
+                                                )
+
+                                            if isSelected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 17, weight: .bold))
+                                                    .foregroundStyle(.white, theme.accentColor)
+                                                    .offset(x: 4, y: 4)
+                                            }
+                                        }
+                                        .frame(width: 64, height: 64)
+
+                                        Text(option.title)
+                                            .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(isSelected ? theme.accentColor : Color.primary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.82)
+                                    }
+                                    .frame(width: 78)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
+                            }
+                        }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 2)
+                    }
+
+                    if let iconChangeError {
+                        Text(iconChangeError)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+
+            Section("Тема и акцент") {
+                Picker("Тема интерфейса", selection: $theme.themeMode) {
+                    ForEach(AppThemeMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Быстрые акценты")
+                            .font(.system(size: 15))
+                        Spacer()
+                        Text(theme.accentHex.uppercased())
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 6) {
+                        ForEach(AppAccentColor.allCases) { item in
+                            let isSelected = theme.isSwatchSelected(item)
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                                    theme.selectSwatch(item)
+                                }
+                            } label: {
+                                VStack(spacing: 6) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(item.color)
+                                            .frame(width: 28, height: 28)
+                                            .overlay {
+                                                if isSelected {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.system(size: 12, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                }
+                                            }
+
+                                        if isSelected {
+                                            Circle()
+                                                .strokeBorder(item.color.opacity(0.45), lineWidth: 2.2)
+                                                .frame(width: 36, height: 36)
+                                        }
+                                    }
+                                    .frame(height: 36)
+
+                                    Text(item.title)
+                                        .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? item.color : Color.primary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+
+                ColorPicker("Свой цвет акцента", selection: $theme.customColor, supportsOpacity: false)
+            }
+
+            Section("Полноэкранный плеер") {
+                Picker("Стиль обложки", selection: $theme.artworkStyle) {
+                    ForEach(PlayerArtworkStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+
+                Picker("Стиль перемотки", selection: $theme.scrubberStyle) {
+                    ForEach(PlayerScrubberStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Оформление")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            selectedAppIcon = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
         }
     }
 
@@ -617,14 +729,139 @@ struct SettingsSheetView: View {
             }
         }
     }
+}
 
-    private func runPingCheck() {
-        isCheckingPing = true
-        pingResult = nil
-        Task {
-            let result = await proxy.checkPingToSoundCloud()
-            pingResult = result
-            isCheckingPing = false
+// MARK: - Подэкран 4: Звук и Эквалайзер
+
+private struct AudioSettingsSubView: View {
+    @ObservedObject private var theme = ThemeManager.shared
+    @ObservedObject private var player = AudioPlayerManager.shared
+
+    @State private var showEqualizerSheet: Bool = false
+
+    var body: some View {
+        Form {
+            Section {
+                Button {
+                    showEqualizerSheet = true
+                } label: {
+                    HStack {
+                        Label("Эквалайзер и усиление", systemImage: "slider.vertical.3")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(equalizerSummaryText)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Picker("Качество потока", selection: $theme.qualityPreference) {
+                    ForEach(AudioQualityPreference.allCases) { pref in
+                        Text(pref.title)
+                            .lineLimit(1)
+                            .tag(pref)
+                    }
+                }
+
+                Picker("Кроссфейд", selection: $player.crossfadeDuration) {
+                    ForEach(CrossfadeDuration.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+
+                Picker("Скорость и тон", selection: $player.speedPreset) {
+                    ForEach(PlaybackSpeedPreset.allCases) { speed in
+                        Text(speed.fullTitle).tag(speed)
+                    }
+                }
+            } footer: {
+                Text("Нормализация громкости отключена — музыка воспроизводится с полным динамическим диапазоном.")
+            }
+        }
+        .navigationTitle("Звук и эквалайзер")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showEqualizerSheet) {
+            EqualizerSheetView()
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
+    }
+
+    private var equalizerSummaryText: String {
+        var parts: [String] = []
+        if player.isEQEnabled {
+            parts.append(player.selectedEQPreset.title)
+        }
+        if player.preampGainDB > 0.1 {
+            parts.append(String(format: "+%.1f дБ", player.preampGainDB))
+        }
+        return parts.isEmpty ? "Выкл" : parts.joined(separator: " • ")
+    }
+}
+
+// MARK: - Подэкран 5: Память и Кэш
+
+private struct StorageSettingsSubView: View {
+    @ObservedObject private var cache = OfflineCacheManager.shared
+
+    @State private var showClearCacheConfirmation: Bool = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Кэшировать прослушанные треки", isOn: $cache.autoCacheEnabled)
+
+                Picker("Лимит кэша", selection: $cache.cacheSizeLimit) {
+                    ForEach(CacheSizeLimit.allCases) { limit in
+                        Text(limit.title).tag(limit)
+                    }
+                }
+
+                NavigationLink {
+                    CachedTracksListView()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Закэшированные треки")
+                            Text(TimeFormatter.russianTrackCount(cache.cachedRecords.count))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(cache.formattedCacheSize)
+                            .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button(role: .destructive) {
+                    showClearCacheConfirmation = true
+                } label: {
+                    Label("Очистить офлайн-кэш", systemImage: "trash")
+                }
+                .disabled(cache.totalCacheBytes == 0 && cache.cachedRecords.isEmpty)
+            }
+        }
+        .navigationTitle("Память и кэш")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            cache.recalculateCacheSize()
+        }
+        .confirmationDialog(
+            "Очистить весь офлайн-кэш?",
+            isPresented: $showClearCacheConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Удалить все скачанные треки", role: .destructive) {
+                cache.clearAllCache()
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Скачанные и автокэшированные треки будут удалены с устройства. Ваши лайки и плейлисты в SoundCloud сохранятся.")
         }
     }
 }
@@ -661,7 +898,7 @@ struct CachedTracksListView: View {
                                 )
                                 .frame(width: 46, height: 46)
 
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     Text(record.track.displayTitle)
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(.primary)
@@ -669,40 +906,37 @@ struct CachedTracksListView: View {
 
                                     HStack(spacing: 6) {
                                         Text(record.track.artistName)
-                                            .font(.system(size: 13))
+                                            .font(.system(size: 12))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
-                                        if record.isAutoCached {
-                                            Text("Авто")
-                                                .font(.system(size: 10, weight: .semibold))
+
+                                        if record.isPinnedOffline {
+                                            Image(systemName: "arrow.down.circle.fill")
+                                                .font(.system(size: 11))
                                                 .foregroundStyle(theme.accentColor)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 1)
-                                                .background(Capsule().fill(theme.accentColor.opacity(0.14)))
                                         }
                                     }
                                 }
 
                                 Spacer()
 
-                                Text(record.formattedSize)
+                                Text(ByteCountFormatter.string(fromByteCount: record.fileSizeBytes, countStyle: .file))
                                     .font(.system(size: 12, weight: .medium))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
-                                cache.removeCachedTrack(record.track.id)
+                                cache.removeTrack(trackID: record.id)
                             } label: {
                                 Label("Удалить", systemImage: "trash")
                             }
                         }
                     }
                 } header: {
-                    Text("Всего: \(TimeFormatter.russianTrackCount(records.count)) • \(cache.formattedCacheSize)")
+                    Text("Всего: \(cache.formattedCacheSize)")
                 }
             }
         }

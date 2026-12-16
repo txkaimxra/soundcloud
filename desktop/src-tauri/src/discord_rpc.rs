@@ -126,7 +126,7 @@ impl DiscordRpcState {
         }
         let mut state_str = p.artist.trim().to_string();
         if state_str.chars().count() < 2 {
-            state_str = "SoundCloud+".to_string();
+            state_str = "Cloud X".to_string();
         }
 
         let mut activity = json!({
@@ -134,7 +134,7 @@ impl DiscordRpcState {
             "details": details,
             "state": state_str,
             "assets": {
-                "large_text": "SoundCloud+"
+                "large_text": "Cloud X"
             }
         });
 

@@ -1423,10 +1423,16 @@ async function renderCurrentView() {
 
   if (!state.config?.oauth_token?.trim() && ["home", "stream", "likes", "albums", "artists"].includes(v.type)) {
     main.innerHTML = `<div class="empty-state" style="margin-top:60px">
-      <h3>Добро пожаловать в SoundCloud+</h3>
-      <p>Введите OAuth-токен (и прокси, если SoundCloud ограничен в вашей сети), чтобы загрузить любимые треки, плейлисты и ленту.</p>
-      <button id="btn-empty-settings" class="btn-primary">Открыть настройки</button>
+      <h3>Добро пожаловать в Cloud X 2.0</h3>
+      <p>Войдите через SoundCloud (или сначала настройте прокси, если SoundCloud ограничен в вашей сети), чтобы загрузить любимые треки, плейлисты и ленту.</p>
+      <div style="display:flex;gap:10px;justify-content:center;margin-top:16px">
+        <button id="btn-empty-web-login" class="btn-primary">Войти через SoundCloud</button>
+        <button id="btn-empty-settings" class="btn-secondary">Настройки прокси</button>
+      </div>
     </div>`;
+    document.getElementById("btn-empty-web-login").addEventListener("click", () => {
+      invoke("open_soundcloud_login").catch((e) => showToast(String(e)));
+    });
     document.getElementById("btn-empty-settings").addEventListener("click", openSettingsModal);
     return;
   }
@@ -2101,7 +2107,19 @@ async function refreshLyricsCacheStatsUI() {
 
 function openSettingsModal() {
   const c = state.config;
-  document.getElementById("cfg-token").value = c.oauth_token || "";
+  const acctCard = document.getElementById("settings-account-card");
+  const loginBtn = document.getElementById("btn-sc-web-login");
+  const logoutBtn = document.getElementById("btn-sc-logout");
+  if (c.oauth_token && c.oauth_token.trim()) {
+    const uname = state.me?.username || "Подключён";
+    if (acctCard) acctCard.textContent = `Аккаунт SoundCloud: ${uname} (авторизован)`;
+    if (loginBtn) loginBtn.textContent = "Переподключить SoundCloud";
+    logoutBtn?.classList.remove("hidden");
+  } else {
+    if (acctCard) acctCard.textContent = "Войдите через официальное окно SoundCloud — токен сохранится автоматически, без ручного копирования.";
+    if (loginBtn) loginBtn.textContent = "Войти через SoundCloud";
+    logoutBtn?.classList.add("hidden");
+  }
   document.getElementById("cfg-proxy-enabled").checked = !!c.proxy_enabled;
   document.getElementById("cfg-proxy-type").value = c.proxy_type || "socks5";
   document.getElementById("cfg-proxy-host").value = c.proxy_host || "127.0.0.1";
@@ -2389,7 +2407,6 @@ async function init() {
   document.getElementById("btn-save-settings").addEventListener("click", async () => {
     const nextCfg = {
       ...state.config,
-      oauth_token: document.getElementById("cfg-token").value.trim(),
       proxy_enabled: document.getElementById("cfg-proxy-enabled").checked,
       proxy_type: document.getElementById("cfg-proxy-type").value,
       proxy_host: document.getElementById("cfg-proxy-host").value.trim(),
@@ -2484,6 +2501,43 @@ async function init() {
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
       e.preventDefault();
       document.getElementById("sidebar-search-input").focus();
+    }
+  });
+
+  // Direct SoundCloud WebView2 Login & Logout
+  window.__onAuthTokenCaptured = async () => {
+    try {
+      state.config = await invoke("get_config");
+      document.getElementById("modal-settings")?.classList.remove("open");
+      showToast("Вход через SoundCloud выполнен");
+      refreshConnectSubsystem();
+      await bootstrapData();
+      navigate({ type: "stream" });
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+  document.getElementById("btn-sc-web-login")?.addEventListener("click", () => {
+    invoke("open_soundcloud_login").catch((e) => showToast(String(e)));
+  });
+  document.getElementById("btn-sc-logout")?.addEventListener("click", async () => {
+    try {
+      state.config = await invoke("sc_logout");
+      state.me = null;
+      state.likes = [];
+      state.likedIds = new Set();
+      state.playlists = [];
+      state.followings = [];
+      state.stream = [];
+      document.getElementById("sidebar-username").textContent = "Войти в аккаунт";
+      document.getElementById("sidebar-sub").textContent = "Настройки и прокси";
+      document.getElementById("sidebar-avatar").textContent = "CX";
+      renderSidebarPlaylists();
+      openSettingsModal();
+      navigate({ type: "home" });
+      showToast("Вы вышли из аккаунта SoundCloud");
+    } catch (e) {
+      showToast(String(e));
     }
   });
 

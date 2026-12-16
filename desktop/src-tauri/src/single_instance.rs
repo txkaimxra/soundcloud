@@ -16,7 +16,7 @@ pub fn ensure_single_instance() {
         let name = to_wide("Local\\SoundCloudPlusDesktopSingleInstanceMutex_v1");
         let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
         if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-            let title = to_wide("SoundCloud+");
+            let title = to_wide("Cloud X");
             let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
             if !hwnd.is_null() {
                 ShowWindow(hwnd, SW_SHOW);

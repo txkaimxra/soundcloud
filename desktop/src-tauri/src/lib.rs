@@ -16,8 +16,106 @@ use taskbar_widget::{MiniBridge, MiniCommand, MiniPlayerState};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, State, WebviewWindow,
+    AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+
+#[tauri::command]
+async fn open_soundcloud_login(
+    app: AppHandle,
+    state: State<'_, Arc<SoundCloudState>>,
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("sc-auth") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let sign_in_url = url::Url::parse("https://soundcloud.com/signin").map_err(|e| e.to_string())?;
+    let cfg = state.config.read().await.clone();
+
+    let mut builder = WebviewWindowBuilder::new(&app, "sc-auth", WebviewUrl::External(sign_in_url))
+        .title("Вход в SoundCloud — Cloud X")
+        .inner_size(480.0, 700.0)
+        .center()
+        .resizable(true);
+
+    if cfg.proxy_enabled && !cfg.proxy_host.trim().is_empty() && cfg.proxy_port > 0 {
+        let scheme = if cfg.proxy_type.to_lowercase() == "http" {
+            "http"
+        } else {
+            "socks5"
+        };
+        let p_str = format!("{}://{}:{}", scheme, cfg.proxy_host.trim(), cfg.proxy_port);
+        if let Ok(p_url) = url::Url::parse(&p_str) {
+            builder = builder.proxy_url(p_url);
+        }
+    }
+
+    let auth_win = builder.build().map_err(|e| e.to_string())?;
+    let app_clone = app.clone();
+    let sc_state = state.inner().clone();
+    let conn_state = connect_state.inner().clone();
+
+    tauri::async_runtime::spawn(async move {
+        let sc_url = url::Url::parse("https://soundcloud.com").unwrap();
+        for _ in 0..460 {
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            let Some(win) = app_clone.get_webview_window("sc-auth") else {
+                break;
+            };
+            if let Ok(cookies) = win.cookies_for_url(sc_url.clone()) {
+                if let Some(tok_cookie) = cookies.iter().find(|c| c.name() == "oauth_token") {
+                    let val = tok_cookie.value().trim().trim_matches('"').to_string();
+                    let lower = val.to_lowercase();
+                    if val.len() >= 8 && lower != "null" && lower != "deleted" {
+                        let mut next_cfg = sc_state.config.read().await.clone();
+                        next_cfg.oauth_token = val.clone();
+                        let _ = next_cfg.save();
+                        let _ = sc_state.rebuild_client(&next_cfg).await;
+                        conn_state
+                            .refresh_credentials(&next_cfg.oauth_token, &next_cfg.connect_code)
+                            .await;
+                        *sc_state.config.write().await = next_cfg;
+                        *sc_state.current_user_id.write().await = None;
+
+                        let _ = win.close();
+                        if let Some(main_w) = app_clone.get_webview_window("main") {
+                            let _ = main_w.eval("window.__onAuthTokenCaptured && window.__onAuthTokenCaptured()");
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = auth_win;
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn sc_logout(
+    app: AppHandle,
+    state: State<'_, Arc<SoundCloudState>>,
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<AppConfig, String> {
+    let mut cfg = state.config.read().await.clone();
+    cfg.oauth_token = String::new();
+    cfg.save()?;
+    state.rebuild_client(&cfg).await?;
+    connect_state
+        .refresh_credentials(&cfg.oauth_token, &cfg.connect_code)
+        .await;
+    *state.config.write().await = cfg.clone();
+    *state.current_user_id.write().await = None;
+    if let Some(auth_w) = app.get_webview_window("sc-auth") {
+        let _ = auth_w.clear_all_browsing_data();
+        let _ = auth_w.close();
+    }
+    Ok(cfg)
+}
 
 #[tauri::command]
 async fn get_config(state: State<'_, Arc<SoundCloudState>>) -> Result<AppConfig, String> {
@@ -425,12 +523,12 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            let open_item = MenuItem::with_id(app, "tray_open", "Открыть SoundCloud+", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "tray_open", "Открыть Cloud X", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "Выход", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&tray_menu)
-                .tooltip("SoundCloud+")
+                .tooltip("Cloud X")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "tray_open" => {
@@ -484,6 +582,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
+            open_soundcloud_login,
+            sc_logout,
             get_proxy_port,
             check_ping,
             sc_get_me,
