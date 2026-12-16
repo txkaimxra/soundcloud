@@ -910,7 +910,7 @@ struct CachedTracksListView: View {
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
 
-                                        if record.isPinnedOffline {
+                                        if !record.isAutoCached {
                                             Image(systemName: "arrow.down.circle.fill")
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(theme.accentColor)
@@ -929,7 +929,7 @@ struct CachedTracksListView: View {
                         .buttonStyle(.plain)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
-                                cache.removeTrack(trackID: record.id)
+                                cache.removeCachedTrack(record.id)
                             } label: {
                                 Label("Удалить", systemImage: "trash")
                             }
