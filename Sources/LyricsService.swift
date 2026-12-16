@@ -236,8 +236,8 @@ actor LyricsService {
             return plainFallback
         }
 
-        // ШАГ 3: Если на SoundCloud трек залит с фан-аккаунта и Genius по паре не нашёл — пробуем по одному названию
-        if !title.isEmpty && title.lowercased() != fullQuery.lowercased() {
+        // ШАГ 3: Поиск только по названию допускается ТОЛЬКО если артист неизвестен (например, ручной поиск по фразе)
+        if artist.isEmpty && !title.isEmpty && title.lowercased() != fullQuery.lowercased() {
             if let geniusTitle = await fetchGeniusLyrics(
                 query: title,
                 expectedArtist: "",
@@ -245,16 +245,6 @@ actor LyricsService {
                 session: session
             ) {
                 return geniusTitle
-            }
-            if let titleOnly = await fetchLRCLIBSearch(
-                query: title,
-                expectedArtist: "",
-                duration: durationSeconds,
-                strictDurationTolerance: durationSeconds > 15 ? 5.0 : nil,
-                requireExactTitle: title,
-                session: session
-            ) {
-                return titleOnly
             }
         }
 
@@ -466,19 +456,20 @@ actor LyricsService {
                     continue
                 }
                 var score = 0
-                if !expectedArtist.isEmpty {
-                    if Self.artistMatches(expected: expectedArtist, candidate: artistNames) ||
-                       Self.artistMatches(expected: expectedArtist, candidate: fullTitle) {
-                        score += 50
-                    }
+                let artistOK = !expectedArtist.isEmpty && (
+                    Self.artistMatches(expected: expectedArtist, candidate: artistNames) ||
+                    Self.artistMatches(expected: expectedArtist, candidate: fullTitle)
+                )
+                let titleOK = !expectedTitle.isEmpty && (
+                    Self.artistMatches(expected: expectedTitle, candidate: songTitle) ||
+                    Self.artistMatches(expected: expectedTitle, candidate: fullTitle)
+                )
+                if artistOK { score += 50 }
+                if titleOK { score += 40 }
+                if !expectedArtist.isEmpty && !artistOK {
+                    continue
                 }
-                if !expectedTitle.isEmpty {
-                    if Self.artistMatches(expected: expectedTitle, candidate: songTitle) ||
-                       Self.artistMatches(expected: expectedTitle, candidate: fullTitle) {
-                        score += 40
-                    }
-                }
-                if !expectedArtist.isEmpty && score < 40 {
+                if !expectedTitle.isEmpty && !titleOK {
                     continue
                 }
                 scoredHits.append((score, urlStr))
@@ -623,7 +614,7 @@ actor LyricsService {
     // MARK: - Локальный дисковый кэш
 
     private func fileURL(for trackID: Int) -> URL {
-        cacheDirectory.appendingPathComponent("lyrics_v2_\(trackID).json")
+        cacheDirectory.appendingPathComponent("lyrics_v3_\(trackID).json")
     }
 
     private func loadFromDisk(trackID: Int) -> CachedLyrics? {
