@@ -38,11 +38,50 @@ actor LyricsService {
 
     private var memoryCache: [Int: CachedLyrics] = [:]
     private let cacheDirectory: URL
+    private let directSession: URLSession
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         self.cacheDirectory = caches.appendingPathComponent("LyricsCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 18
+        cfg.connectionProxyDictionary = [:]
+        self.directSession = URLSession(configuration: cfg)
+    }
+
+    /// Пробует прямой запрос (обходит Cloudflare 403 на VPN/датацентр-прокси), при ошибке откатывается на прокси-сессию
+    private func fetchLyricsData(for request: URLRequest, proxySession: URLSession) async -> Data? {
+        if let (data, resp) = try? await directSession.data(for: request),
+           (resp as? HTTPURLResponse)?.statusCode == 200 {
+            return data
+        }
+        if let (data, resp) = try? await proxySession.data(for: request),
+           (resp as? HTTPURLResponse)?.statusCode == 200 {
+            return data
+        }
+        return nil
+    }
+
+    nonisolated static func normalizedTokens(_ s: String) -> [String] {
+        let lowered = s.lowercased()
+        let cleaned = lowered.replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression)
+        return cleaned
+            .split(separator: " ")
+            .map(String.init)
+            .filter { $0.count >= 2 }
+    }
+
+    nonisolated static func artistMatches(expected: String, candidate: String) -> Bool {
+        let exp = expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cand = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !exp.isEmpty, !cand.isEmpty else { return false }
+        if cand.contains(exp) || exp.contains(cand) { return true }
+        let expTokens = Set(normalizedTokens(exp))
+        let candTokens = Set(normalizedTokens(cand))
+        return !expTokens.isDisjoint(with: candTokens)
     }
 
     // MARK: - Умная очистка SoundCloud-названий
@@ -158,7 +197,7 @@ actor LyricsService {
     ) async -> CachedLyrics? {
         let session = await MainActor.run { ProxyURLSessionManager.shared.session }
 
-        // ШАГ 1: LRCLIB (/api/get + /api/search) для синхронизированного караоке
+        // ШАГ 1: LRCLIB (/api/get + /api/search с обязательной проверкой совпадения артиста)
         var plainFallback: CachedLyrics?
 
         if !artist.isEmpty && !title.isEmpty,
@@ -169,7 +208,12 @@ actor LyricsService {
             plainFallback = direct
         }
 
-        if let searched = await fetchLRCLIBSearch(query: fullQuery, duration: durationSeconds, session: session) {
+        if let searched = await fetchLRCLIBSearch(
+            query: fullQuery,
+            expectedArtist: artist,
+            duration: durationSeconds,
+            session: session
+        ) {
             if searched.isSynced {
                 return searched
             }
@@ -178,28 +222,43 @@ actor LyricsService {
             }
         }
 
-        // Дополнительный поиск только по очищенному названию трека (если на SoundCloud в авторе указан фан-аккаунт/перезалив)
-        if !title.isEmpty && title.lowercased() != fullQuery.lowercased(),
-           let titleOnly = await fetchLRCLIBSearch(
-               query: title,
-               duration: durationSeconds,
-               strictDurationTolerance: durationSeconds > 15 ? 12.0 : nil,
-               session: session
-           ) {
-            if titleOnly.isSynced {
-                return titleOnly
-            }
-            if plainFallback == nil {
-                plainFallback = titleOnly
-            }
-        }
-
-        // ШАГ 2: Фоллбэк на Genius (поиск + парсинг data-lyrics-container="true")
-        if let geniusLyrics = await fetchGeniusLyrics(query: fullQuery, session: session) {
+        // ШАГ 2: Genius (полный запрос "артист название" — приоритетнее слепого поиска по одному названию!)
+        if let geniusLyrics = await fetchGeniusLyrics(
+            query: fullQuery,
+            expectedArtist: artist,
+            expectedTitle: title,
+            session: session
+        ) {
             return geniusLyrics
         }
 
-        return plainFallback
+        if let plainFallback {
+            return plainFallback
+        }
+
+        // ШАГ 3: Если на SoundCloud трек залит с фан-аккаунта и Genius по паре не нашёл — пробуем по одному названию
+        if !title.isEmpty && title.lowercased() != fullQuery.lowercased() {
+            if let geniusTitle = await fetchGeniusLyrics(
+                query: title,
+                expectedArtist: "",
+                expectedTitle: title,
+                session: session
+            ) {
+                return geniusTitle
+            }
+            if let titleOnly = await fetchLRCLIBSearch(
+                query: title,
+                expectedArtist: "",
+                duration: durationSeconds,
+                strictDurationTolerance: durationSeconds > 15 ? 5.0 : nil,
+                requireExactTitle: title,
+                session: session
+            ) {
+                return titleOnly
+            }
+        }
+
+        return nil
     }
 
     // MARK: - Шаг 1: LRCLIB API
@@ -230,10 +289,9 @@ actor LyricsService {
         guard let url = comps?.url else { return nil }
 
         var req = URLRequest(url: url)
-        req.setValue("SCMusic-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("SoundCloudPlus-iOS/1.1", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        guard let data = await fetchLyricsData(for: req, proxySession: session),
               let rec = try? JSONDecoder().decode(LRCLIBRecord.self, from: data) else {
             return nil
         }
@@ -243,8 +301,10 @@ actor LyricsService {
 
     private func fetchLRCLIBSearch(
         query: String,
+        expectedArtist: String,
         duration: TimeInterval,
         strictDurationTolerance: TimeInterval? = nil,
+        requireExactTitle: String? = nil,
         session: URLSession
     ) async -> CachedLyrics? {
         var comps = URLComponents(string: "https://lrclib.net/api/search")
@@ -254,22 +314,32 @@ actor LyricsService {
         var req = URLRequest(url: url)
         req.setValue("SoundCloudPlus-iOS/1.1", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        guard let data = await fetchLyricsData(for: req, proxySession: session),
               let records = try? JSONDecoder().decode([LRCLIBRecord].self, from: data),
               !records.isEmpty else {
             return nil
         }
 
-        let candidates: [LRCLIBRecord]
+        var candidates = records
+        if !expectedArtist.isEmpty {
+            let artistFiltered = candidates.filter { rec in
+                Self.artistMatches(expected: expectedArtist, candidate: rec.artistName ?? "")
+            }
+            guard !artistFiltered.isEmpty else { return nil }
+            candidates = artistFiltered
+        }
+        if let reqTitle = requireExactTitle, !reqTitle.isEmpty {
+            let targetNorm = Self.normalizedTokens(reqTitle).joined(separator: " ")
+            candidates = candidates.filter { rec in
+                let recNorm = Self.normalizedTokens(rec.trackName ?? "").joined(separator: " ")
+                return !targetNorm.isEmpty && recNorm == targetNorm
+            }
+        }
         if let tol = strictDurationTolerance, duration > 15 {
-            let filtered = records.filter { rec in
+            candidates = candidates.filter { rec in
                 guard let d = rec.duration else { return false }
                 return abs(d - duration) <= tol
             }
-            candidates = filtered
-        } else {
-            candidates = records
         }
         guard !candidates.isEmpty else { return nil }
 
@@ -356,10 +426,15 @@ actor LyricsService {
 
     // MARK: - Шаг 2: Фоллбэк на Genius (через ProxyURLSessionManager)
 
-    private func fetchGeniusLyrics(query: String, session: URLSession) async -> CachedLyrics? {
+    private func fetchGeniusLyrics(
+        query: String,
+        expectedArtist: String,
+        expectedTitle: String,
+        session: URLSession
+    ) async -> CachedLyrics? {
         var comps = URLComponents(string: "https://genius.com/api/search/multi")
         comps?.queryItems = [
-            URLQueryItem(name: "per_page", value: "3"),
+            URLQueryItem(name: "per_page", value: "5"),
             URLQueryItem(name: "q", value: query)
         ]
         guard let searchURL = comps?.url else { return nil }
@@ -369,37 +444,56 @@ actor LyricsService {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
 
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        guard let data = await fetchLyricsData(for: req, proxySession: session),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let responseDict = json["response"] as? [String: Any],
               let sections = responseDict["sections"] as? [[String: Any]] else {
             return nil
         }
 
-        var songURLString: String?
+        var scoredHits: [(score: Int, url: String)] = []
         for section in sections {
             guard let hits = section["hits"] as? [[String: Any]] else { continue }
             for hit in hits {
-                if let type = hit["type"] as? String, type == "song",
-                   let result = hit["result"] as? [String: Any],
-                   let urlStr = result["url"] as? String {
-                    songURLString = urlStr
-                    break
+                guard let type = hit["type"] as? String, type == "song",
+                      let result = hit["result"] as? [String: Any],
+                      let urlStr = result["url"] as? String else { continue }
+                let fullTitle = (result["full_title"] as? String) ?? ""
+                let songTitle = (result["title"] as? String) ?? ""
+                let artistNames = (result["artist_names"] as? String) ?? ""
+                let lowerArtist = artistNames.lowercased()
+                if lowerArtist.contains("genius russia") || lowerArtist == "genius" {
+                    continue
                 }
+                var score = 0
+                if !expectedArtist.isEmpty {
+                    if Self.artistMatches(expected: expectedArtist, candidate: artistNames) ||
+                       Self.artistMatches(expected: expectedArtist, candidate: fullTitle) {
+                        score += 50
+                    }
+                }
+                if !expectedTitle.isEmpty {
+                    if Self.artistMatches(expected: expectedTitle, candidate: songTitle) ||
+                       Self.artistMatches(expected: expectedTitle, candidate: fullTitle) {
+                        score += 40
+                    }
+                }
+                if !expectedArtist.isEmpty && score < 40 {
+                    continue
+                }
+                scoredHits.append((score, urlStr))
             }
-            if songURLString != nil { break }
         }
 
-        guard let pageURLStr = songURLString, let pageURL = URL(string: pageURLStr) else {
+        scoredHits.sort { $0.score > $1.score }
+        guard let pageURLStr = scoredHits.first?.url, let pageURL = URL(string: pageURLStr) else {
             return nil
         }
 
         var pageReq = URLRequest(url: pageURL)
         pageReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
 
-        guard let (htmlData, pageResp) = try? await session.data(for: pageReq),
-              (pageResp as? HTTPURLResponse)?.statusCode == 200 else {
+        guard let htmlData = await fetchLyricsData(for: pageReq, proxySession: session) else {
             return nil
         }
 
@@ -469,12 +563,43 @@ actor LyricsService {
         return joined.isEmpty ? nil : joined
     }
 
-    private nonisolated static func cleanHTMLToPlainText(_ raw: String) -> String {
-        var s = raw
-        // Убираем служебный заголовок LyricsHeader внутри контейнера Genius
-        if let headerRegex = try? NSRegularExpression(pattern: #"<div[^>]*data-exclude-from-selection="true"[^>]*>.*?</div>"#, options: [.dotMatchesLineSeparators, .caseInsensitive]) {
-            s = headerRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "")
+    private nonisolated static func stripExcludedDivs(_ input: String) -> String {
+        var s = input
+        let marker = "data-exclude-from-selection=\"true\""
+        while let markerRange = s.range(of: marker) {
+            guard let divStart = s.range(of: "<div", options: [.backwards, .caseInsensitive], range: s.startIndex..<markerRange.lowerBound),
+                  let openEnd = s.range(of: ">", range: markerRange.upperBound..<s.endIndex) else {
+                break
+            }
+            var depth = 1
+            var cursor = openEnd.upperBound
+            var removeEnd: String.Index?
+            while cursor < s.endIndex && depth > 0 {
+                let nextOpen = s.range(of: "<div", options: .caseInsensitive, range: cursor..<s.endIndex)
+                let nextClose = s.range(of: "</div>", options: .caseInsensitive, range: cursor..<s.endIndex)
+                guard let closeRange = nextClose else { break }
+                if let openRange = nextOpen, openRange.lowerBound < closeRange.lowerBound {
+                    depth += 1
+                    cursor = openRange.upperBound
+                } else {
+                    depth -= 1
+                    if depth == 0 {
+                        removeEnd = closeRange.upperBound
+                    }
+                    cursor = closeRange.upperBound
+                }
+            }
+            if let endIdx = removeEnd {
+                s.removeSubrange(divStart.lowerBound..<endIdx)
+            } else {
+                break
+            }
         }
+        return s
+    }
+
+    private nonisolated static func cleanHTMLToPlainText(_ raw: String) -> String {
+        var s = stripExcludedDivs(raw)
         s = s.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: .regularExpression)
         s = s.replacingOccurrences(of: #"</p>|</div>"#, with: "\n", options: .regularExpression)
         s = s.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
@@ -498,7 +623,7 @@ actor LyricsService {
     // MARK: - Локальный дисковый кэш
 
     private func fileURL(for trackID: Int) -> URL {
-        cacheDirectory.appendingPathComponent("lyrics_\(trackID).json")
+        cacheDirectory.appendingPathComponent("lyrics_v2_\(trackID).json")
     }
 
     private func loadFromDisk(trackID: Int) -> CachedLyrics? {

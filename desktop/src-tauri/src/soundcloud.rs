@@ -888,73 +888,142 @@ impl SoundCloudState {
         None
     }
 
+    fn build_direct_lyrics_client() -> Client {
+        Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(12))
+            .connect_timeout(Duration::from_secs(8))
+            .user_agent(USER_AGENT)
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    async fn lyrics_get_text(
+        &self,
+        url: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Option<String> {
+        let direct = Self::build_direct_lyrics_client();
+        let mut req1 = direct.get(url).query(query);
+        for (k, v) in headers {
+            req1 = req1.header(*k, *v);
+        }
+        if let Ok(resp) = req1.send().await {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    return Some(text);
+                }
+            }
+        }
+
+        let proxied = self.client.read().await.clone();
+        let mut req2 = proxied.get(url).query(query);
+        for (k, v) in headers {
+            req2 = req2.header(*k, *v);
+        }
+        if let Ok(resp) = req2.send().await {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    return Some(text);
+                }
+            }
+        }
+        None
+    }
+
+    fn normalized_tokens(s: &str) -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.chars().count() >= 2)
+            .map(|t| t.to_string())
+            .collect()
+    }
+
+    fn text_matches(expected: &str, candidate: &str) -> bool {
+        let exp = expected.trim().to_lowercase();
+        let cand = candidate.trim().to_lowercase();
+        if exp.is_empty() || cand.is_empty() {
+            return false;
+        }
+        if cand.contains(&exp) || exp.contains(&cand) {
+            return true;
+        }
+        let exp_tokens: HashSet<String> = Self::normalized_tokens(&exp).into_iter().collect();
+        let cand_tokens: HashSet<String> = Self::normalized_tokens(&cand).into_iter().collect();
+        !exp_tokens.is_disjoint(&cand_tokens)
+    }
+
     async fn fetch_lrclib_direct(
         &self,
         artist: &str,
         title: &str,
         duration: f64,
     ) -> Option<Value> {
-        let client = self.client.read().await.clone();
-        let mut params = vec![
-            ("artist_name".to_string(), artist.to_string()),
-            ("track_name".to_string(), title.to_string()),
-        ];
+        let dur_str = format!("{}", duration.round() as i64);
+        let mut params: Vec<(&str, &str)> = vec![("artist_name", artist), ("track_name", title)];
         if duration > 15.0 {
-            params.push(("duration".to_string(), format!("{}", duration.round() as i64)));
+            params.push(("duration", &dur_str));
         }
-        let resp = client
-            .get("https://lrclib.net/api/get")
-            .header("User-Agent", "SoundCloudPlus-Desktop/1.1")
-            .query(&params)
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let rec = resp.json::<Value>().await.ok()?;
+        let text = self
+            .lyrics_get_text(
+                "https://lrclib.net/api/get",
+                &params,
+                &[("User-Agent", "SoundCloudPlus-Desktop/1.1")],
+            )
+            .await?;
+        let rec = serde_json::from_str::<Value>(&text).ok()?;
         Self::build_lrclib_result(&rec, &format!("{artist} - {title}"))
     }
 
     async fn fetch_lrclib_search(
         &self,
         query: &str,
+        expected_artist: &str,
         duration: f64,
         strict_tolerance: Option<f64>,
+        require_exact_title: Option<&str>,
     ) -> Option<Value> {
-        let client = self.client.read().await.clone();
-        let resp = client
-            .get("https://lrclib.net/api/search")
-            .header("User-Agent", "SoundCloudPlus-Desktop/1.1")
-            .query(&[("q", query)])
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let items = resp.json::<Vec<Value>>().await.ok()?;
+        let text = self
+            .lyrics_get_text(
+                "https://lrclib.net/api/search",
+                &[("q", query)],
+                &[("User-Agent", "SoundCloudPlus-Desktop/1.1")],
+            )
+            .await?;
+        let items = serde_json::from_str::<Vec<Value>>(&text).ok()?;
         if items.is_empty() {
             return None;
         }
 
-        let mut candidates: Vec<Value> = if let Some(tol) = strict_tolerance {
-            if duration > 15.0 {
-                items
-                    .into_iter()
-                    .filter(|rec| {
-                        rec.get("duration")
-                            .and_then(|v| v.as_f64())
-                            .map(|d| (d - duration).abs() <= tol)
-                            .unwrap_or(false)
-                    })
-                    .collect()
-            } else {
-                items
+        let mut candidates: Vec<Value> = items;
+        if !expected_artist.is_empty() {
+            candidates.retain(|rec| {
+                let rec_artist = rec.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+                Self::text_matches(expected_artist, rec_artist)
+            });
+            if candidates.is_empty() {
+                return None;
             }
-        } else {
-            items
-        };
+        }
+        if let Some(req_title) = require_exact_title {
+            let target_norm = Self::normalized_tokens(req_title).join(" ");
+            candidates.retain(|rec| {
+                let rec_title = rec.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+                let rec_norm = Self::normalized_tokens(rec_title).join(" ");
+                !target_norm.is_empty() && rec_norm == target_norm
+            });
+        }
+        if let Some(tol) = strict_tolerance {
+            if duration > 15.0 {
+                candidates.retain(|rec| {
+                    rec.get("duration")
+                        .and_then(|v| v.as_f64())
+                        .map(|d| (d - duration).abs() <= tol)
+                        .unwrap_or(false)
+                });
+            }
+        }
 
         if candidates.is_empty() {
             return None;
@@ -998,11 +1067,50 @@ impl SoundCloudState {
         None
     }
 
-    fn clean_genius_html_block(raw: &str) -> String {
-        let mut s = raw.to_string();
-        if let Ok(header_re) = Regex::new(r#"(?is)<div[^>]*data-exclude-from-selection="true"[^>]*>.*?</div>"#) {
-            s = header_re.replace_all(&s, "").to_string();
+    fn strip_excluded_divs(input: &str) -> String {
+        let mut s = input.to_string();
+        let marker = r#"data-exclude-from-selection="true""#;
+        while let Some(m_pos) = s.find(marker) {
+            let Some(div_start) = s[..m_pos].rfind("<div").or_else(|| s[..m_pos].rfind("<DIV")) else {
+                break;
+            };
+            let Some(gt_rel) = s[m_pos + marker.len()..].find('>') else {
+                break;
+            };
+            let mut depth = 1i32;
+            let mut cursor = m_pos + marker.len() + gt_rel + 1;
+            let mut remove_end: Option<usize> = None;
+            while cursor < s.len() && depth > 0 {
+                let tail = &s[cursor..];
+                let next_open = tail.find("<div").or_else(|| tail.find("<DIV"));
+                let next_close = tail.find("</div>").or_else(|| tail.find("</DIV>"));
+                let Some(close_rel) = next_close else {
+                    break;
+                };
+                if let Some(open_rel) = next_open {
+                    if open_rel < close_rel {
+                        depth += 1;
+                        cursor += open_rel + 4;
+                        continue;
+                    }
+                }
+                depth -= 1;
+                if depth == 0 {
+                    remove_end = Some(cursor + close_rel + 6);
+                }
+                cursor += close_rel + 6;
+            }
+            if let Some(end_idx) = remove_end {
+                s.replace_range(div_start..end_idx, "");
+            } else {
+                break;
+            }
         }
+        s
+    }
+
+    fn clean_genius_html_block(raw: &str) -> String {
+        let mut s = Self::strip_excluded_divs(raw);
         if let Ok(br_re) = Regex::new(r"(?i)<br\s*/?>") {
             s = br_re.replace_all(&s, "\n").to_string();
         }
@@ -1090,52 +1198,78 @@ impl SoundCloudState {
         }
     }
 
-    async fn fetch_genius_lyrics(&self, query: &str) -> Option<Value> {
-        let client = self.client.read().await.clone();
+    async fn fetch_genius_lyrics(
+        &self,
+        query: &str,
+        expected_artist: &str,
+        expected_title: &str,
+    ) -> Option<Value> {
         let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        let resp = client
-            .get("https://genius.com/api/search/multi")
-            .header("User-Agent", ua)
-            .header("Accept", "application/json")
-            .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
-            .query(&[("per_page", "5"), ("q", query)])
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let json = resp.json::<Value>().await.ok()?;
+        let body = self
+            .lyrics_get_text(
+                "https://genius.com/api/search/multi",
+                &[("per_page", "5"), ("q", query)],
+                &[
+                    ("User-Agent", ua),
+                    ("Accept", "application/json"),
+                    ("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"),
+                ],
+            )
+            .await?;
+        let json = serde_json::from_str::<Value>(&body).ok()?;
         let sections = json.get("response")?.get("sections")?.as_array()?;
-        let mut song_url: Option<String> = None;
-        'outer: for sec in sections {
+        let mut scored: Vec<(i32, String)> = Vec::new();
+        for sec in sections {
             if let Some(hits) = sec.get("hits").and_then(|v| v.as_array()) {
                 for hit in hits {
-                    if hit.get("type").and_then(|v| v.as_str()) == Some("song") {
-                        if let Some(u) = hit
-                            .get("result")
-                            .and_then(|r| r.get("url"))
-                            .and_then(|v| v.as_str())
-                        {
-                            song_url = Some(u.to_string());
-                            break 'outer;
-                        }
+                    if hit.get("type").and_then(|v| v.as_str()) != Some("song") {
+                        continue;
                     }
+                    let Some(res) = hit.get("result") else {
+                        continue;
+                    };
+                    let Some(u) = res.get("url").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let full_title = res.get("full_title").and_then(|v| v.as_str()).unwrap_or("");
+                    let song_title = res.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let artist_names = res.get("artist_names").and_then(|v| v.as_str()).unwrap_or("");
+                    let lower_artist = artist_names.to_lowercase();
+                    if lower_artist.contains("genius russia") || lower_artist == "genius" {
+                        continue;
+                    }
+                    let mut score = 0;
+                    if !expected_artist.is_empty()
+                        && (Self::text_matches(expected_artist, artist_names)
+                            || Self::text_matches(expected_artist, full_title))
+                    {
+                        score += 50;
+                    }
+                    if !expected_title.is_empty()
+                        && (Self::text_matches(expected_title, song_title)
+                            || Self::text_matches(expected_title, full_title))
+                    {
+                        score += 40;
+                    }
+                    if !expected_artist.is_empty() && score < 40 {
+                        continue;
+                    }
+                    scored.push((score, u.to_string()));
                 }
             }
         }
-        let url = song_url?;
-        let page = client
-            .get(&url)
-            .header("User-Agent", ua)
-            .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
-            .send()
-            .await
-            .ok()?;
-        if !page.status().is_success() {
-            return None;
-        }
-        let html = page.text().await.ok()?;
+        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        let url = scored.first()?.1.clone();
+        let html = self
+            .lyrics_get_text(
+                &url,
+                &[],
+                &[
+                    ("User-Agent", ua),
+                    ("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"),
+                ],
+            )
+            .await?;
         let plain = Self::extract_genius_lyrics_from_html(&html)?;
         Some(json!({
             "syncedLyrics": Value::Null,
@@ -1155,7 +1289,7 @@ impl SoundCloudState {
     ) -> Value {
         let mut plain_fallback: Option<Value> = None;
 
-        // Шаг 1: LRCLIB (/api/get + /api/search + поиск только по названию)
+        // Шаг 1: LRCLIB (/api/get + /api/search с обязательным совпадением артиста)
         if !artist.is_empty() && !title.is_empty() {
             if let Some(direct) = self.fetch_lrclib_direct(artist, title, duration).await {
                 if direct.get("isSynced").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -1166,7 +1300,10 @@ impl SoundCloudState {
         }
 
         if !full_query.is_empty() {
-            if let Some(searched) = self.fetch_lrclib_search(full_query, duration, None).await {
+            if let Some(searched) = self
+                .fetch_lrclib_search(full_query, artist, duration, None, None)
+                .await
+            {
                 if searched.get("isSynced").and_then(|v| v.as_bool()).unwrap_or(false) {
                     return searched;
                 }
@@ -1176,31 +1313,32 @@ impl SoundCloudState {
             }
         }
 
-        if !title.is_empty() && title.to_lowercase() != full_query.to_lowercase() {
-            let tol = if duration > 15.0 { Some(12.0) } else { None };
-            if let Some(title_only) = self.fetch_lrclib_search(title, duration, tol).await {
-                if title_only.get("isSynced").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    return title_only;
-                }
-                if plain_fallback.is_none() {
-                    plain_fallback = Some(title_only);
-                }
-            }
-        }
-
-        // Шаг 2: Фоллбэк на Genius (полный запрос -> только название)
+        // Шаг 2: Genius (артист + название) — приоритетнее слепого поиска по одному названию
         if !full_query.is_empty() {
-            if let Some(genius) = self.fetch_genius_lyrics(full_query).await {
-                return genius;
-            }
-        }
-        if !title.is_empty() && title.to_lowercase() != full_query.to_lowercase() {
-            if let Some(genius) = self.fetch_genius_lyrics(title).await {
+            if let Some(genius) = self.fetch_genius_lyrics(full_query, artist, title).await {
                 return genius;
             }
         }
 
-        plain_fallback.unwrap_or(Value::Null)
+        if let Some(plain) = plain_fallback {
+            return plain;
+        }
+
+        // Шаг 3: Фоллбэк только по названию (если перезалив с фан-аккаунта)
+        if !title.is_empty() && title.to_lowercase() != full_query.to_lowercase() {
+            if let Some(genius) = self.fetch_genius_lyrics(title, "", title).await {
+                return genius;
+            }
+            let tol = if duration > 15.0 { Some(5.0) } else { None };
+            if let Some(title_only) = self
+                .fetch_lrclib_search(title, "", duration, tol, Some(title))
+                .await
+            {
+                return title_only;
+            }
+        }
+
+        Value::Null
     }
 
     pub async fn fetch_lyrics(
