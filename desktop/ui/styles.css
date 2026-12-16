@@ -1476,6 +1476,37 @@ html, body {
 .empty-state h3 { font-size: 17px; color: var(--text); margin-bottom: 6px; }
 .empty-state p { font-size: 13.5px; max-width: 380px; margin: 0 auto 16px; line-height: 1.5; }
 
+.side-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 10px 6px;
+}
+.side-plus-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.side-plus-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.btn-fav-active {
+  background: rgba(250, 36, 60, 0.14) !important;
+  color: var(--accent) !important;
+  border-color: rgba(250, 36, 60, 0.32) !important;
+}
+
 /* SoundCloud+ Connect */
 .connect-btn {
   position: relative;

@@ -33,6 +33,11 @@ struct ReleaseDetailView: View {
     @State private var moreAlbums: [SCPlaylist] = []
     @State private var moreSingles: [SCTrack] = []
     @State private var shareSheetItem: ShareSheetItem?
+    @State private var trackForPlaylistSheet: SCTrack?
+
+    private var isSavedInLibrary: Bool {
+        api.isReleaseInLibrary(album: activeAlbum, singleTrack: primaryTrack)
+    }
 
     private var primaryTrack: SCTrack? {
         if case .single(let tr, _) = target { return tr }
@@ -168,32 +173,57 @@ struct ReleaseDetailView: View {
                         .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.94, hapticStyle: .medium))
                         .disabled(tracks.isEmpty)
 
+                        // 3-я кнопка: если альбом ещё НЕ в медиатеке — звёздочка «★»; когда добавлен — превращается в «Скачать»!
                         Button {
-                            guard !tracks.isEmpty else { return }
-                            if allCached {
-                                player.showToast("Все треки уже скачаны офлайн", icon: "checkmark.circle.fill")
-                            } else {
+                            guard !tracks.isEmpty || activeAlbum != nil || primaryTrack != nil else { return }
+                            if !isSavedInLibrary {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 Task {
-                                    await cache.downloadPlaylist(playlistId: syntheticCollectionID, tracks: tracks)
-                                    player.showToast("Сохранено офлайн", icon: "arrow.down.circle.fill")
+                                    do {
+                                        try await api.addReleaseToLibrary(
+                                            album: activeAlbum,
+                                            singleTrack: primaryTrack,
+                                            tracks: tracks
+                                        )
+                                        player.showToast("Добавлено в медиатеку", icon: "star.fill")
+                                    } catch {
+                                        player.showToast(error.localizedDescription, icon: "exclamationmark.triangle")
+                                    }
+                                }
+                            } else {
+                                guard !tracks.isEmpty else { return }
+                                if allCached {
+                                    player.showToast("Все треки уже скачаны офлайн", icon: "checkmark.circle.fill")
+                                } else {
+                                    Task {
+                                        await cache.downloadPlaylist(playlistId: syntheticCollectionID, tracks: tracks)
+                                        player.showToast("Сохранено офлайн", icon: "arrow.down.circle.fill")
+                                    }
                                 }
                             }
                         } label: {
                             Group {
-                                if cache.activePlaylistProgress[syntheticCollectionID] != nil {
+                                if !isSavedInLibrary {
+                                    Image(systemName: "star")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .contentTransition(.symbolEffect(.replace))
+                                } else if cache.activePlaylistProgress[syntheticCollectionID] != nil {
                                     ProgressView()
                                         .scaleEffect(0.85)
                                 } else {
                                     Image(systemName: allCached ? "checkmark" : "arrow.down")
                                         .font(.system(size: 17, weight: .semibold))
                                         .foregroundStyle(allCached ? theme.accentColor : .primary)
+                                        .contentTransition(.symbolEffect(.replace))
                                 }
                             }
                             .frame(width: 46, height: 46)
                             .background(Circle().fill(Color.primary.opacity(isDark ? 0.14 : 0.08)))
+                            .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isSavedInLibrary)
                         }
                         .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
-                        .disabled(tracks.isEmpty)
+                        .disabled(tracks.isEmpty && activeAlbum == nil && primaryTrack == nil)
                     }
                     .padding(.top, 6)
                 }
@@ -278,6 +308,37 @@ struct ReleaseDetailView: View {
                 }
 
                 Menu {
+                    if isSavedInLibrary {
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            Task {
+                                try? await api.removeReleaseFromLibrary(
+                                    album: activeAlbum,
+                                    singleTrack: primaryTrack
+                                )
+                                player.showToast("Удалено из медиатеки", icon: "trash")
+                            }
+                        } label: {
+                            Label("Удалить из медиатеки", systemImage: "trash")
+                        }
+                    } else {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task {
+                                try? await api.addReleaseToLibrary(
+                                    album: activeAlbum,
+                                    singleTrack: primaryTrack,
+                                    tracks: tracks
+                                )
+                                player.showToast("Добавлено в медиатеку", icon: "star.fill")
+                            }
+                        } label: {
+                            Label("Добавить в медиатеку", systemImage: "star")
+                        }
+                    }
+
+                    Divider()
+
                     if let artist = artistUser {
                         NavigationLink {
                             ArtistProfileView(artist: artist)
@@ -310,6 +371,11 @@ struct ReleaseDetailView: View {
         .sheet(item: $shareSheetItem) { payload in
             ActivityShareSheet(items: payload.items)
                 .ignoresSafeArea()
+        }
+        .sheet(item: $trackForPlaylistSheet) { tr in
+            AddToPlaylistSheetView(track: tr)
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
         }
         .task(id: target.id) {
             await loadReleaseData()
@@ -379,6 +445,12 @@ struct ReleaseDetailView: View {
                     player.appendToQueue(track)
                 } label: {
                     Label("Добавить в конец очереди", systemImage: "text.append")
+                }
+
+                Button {
+                    trackForPlaylistSheet = track
+                } label: {
+                    Label("Добавить в плейлист…", systemImage: "text.badge.plus")
                 }
 
                 Button {
@@ -514,7 +586,10 @@ struct ReleaseDetailView: View {
     private func loadReleaseData() async {
         switch target {
         case .album(let pl):
-            if let inline = pl.tracks, !inline.isEmpty, inline.allSatisfy(\.isHydrated) {
+            // Если это локально сохранённый сингл-релиз (id < 0) или все треки уже гидрированы — используем их сразу
+            if pl.id < 0, let inline = pl.tracks, !inline.isEmpty {
+                tracks = inline
+            } else if let inline = pl.tracks, !inline.isEmpty, inline.allSatisfy(\.isHydrated) {
                 tracks = inline
             } else {
                 isLoadingTracks = true

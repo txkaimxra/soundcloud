@@ -110,6 +110,62 @@ async fn sc_toggle_like(
 }
 
 #[tauri::command]
+async fn sc_toggle_playlist_like(
+    playlist_id: i64,
+    like: bool,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<(), String> {
+    state.toggle_playlist_like(playlist_id, like).await
+}
+
+#[tauri::command]
+async fn sc_create_playlist(
+    title: String,
+    is_private: bool,
+    track_ids: Vec<i64>,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.create_playlist(&title, is_private, track_ids).await
+}
+
+#[tauri::command]
+async fn sc_add_track_to_playlist(
+    playlist_id: i64,
+    track_id: i64,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.add_track_to_playlist(playlist_id, track_id).await
+}
+
+#[tauri::command]
+async fn sc_remove_track_from_playlist(
+    playlist_id: i64,
+    track_id: i64,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state
+        .remove_track_from_playlist(playlist_id, track_id)
+        .await
+}
+
+#[tauri::command]
+async fn sc_rename_playlist(
+    playlist_id: i64,
+    title: String,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.rename_playlist(playlist_id, &title).await
+}
+
+#[tauri::command]
+async fn sc_delete_playlist(
+    playlist_id: i64,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<(), String> {
+    state.delete_playlist(playlist_id).await
+}
+
+#[tauri::command]
 async fn sc_resolve_stream(
     track: Value,
     state: State<'_, Arc<SoundCloudState>>,
@@ -324,6 +380,12 @@ pub fn run() {
             sc_search,
             sc_get_artist_profile,
             sc_toggle_like,
+            sc_toggle_playlist_like,
+            sc_create_playlist,
+            sc_add_track_to_playlist,
+            sc_remove_track_from_playlist,
+            sc_rename_playlist,
+            sc_delete_playlist,
             sc_resolve_stream,
             sc_fetch_lyrics,
             sc_find_audio_sources,

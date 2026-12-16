@@ -83,11 +83,6 @@ struct MainTabView: View {
         }
     }
 
-    // Перехват ссылок SoundCloud из буфера обмена
-    @State private var pendingClipboardURL: String?
-    @State private var lastPromptedClipboardURL: String?
-    @State private var isResolvingClipboardLink: Bool = false
-
     @Namespace private var playerNamespace
 
     var body: some View {
@@ -141,17 +136,8 @@ struct MainTabView: View {
                 .matchedTransitionSource(id: "miniPlayer", in: playerNamespace)
             }
 
-            // Плавающий стеклянный тост «Открыть ссылку SoundCloud» при обнаружении ссылки в буфере обмена
-            if let clipURL = pendingClipboardURL {
-                clipboardToastBanner(urlString: clipURL)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(100)
-            }
-
             // Глобальный стеклянный ToastOverlay (1.8 сек, хаптик) для всех вкладок
-            if !isFullPlayerPresented, pendingClipboardURL == nil, let toast = player.statusToastMessage {
+            if !isFullPlayerPresented, let toast = player.statusToastMessage {
                 ToastOverlayView(message: toast, icon: player.statusToastIcon)
                     .padding(.top, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -201,7 +187,6 @@ struct MainTabView: View {
         .onChange(of: scenePhase) { _, newPhase in
             guard DemoScreenshotSeeder.activeScene == nil else { return }
             if newPhase == .active {
-                checkClipboardForSoundCloudLink()
                 RemoteConnectManager.shared.refreshDiscovery()
             } else if newPhase == .background || newPhase == .inactive {
                 player.savePlaybackState()
@@ -211,7 +196,6 @@ struct MainTabView: View {
             guard DemoScreenshotSeeder.activeScene == nil else { return }
             RemoteConnectManager.shared.start()
             try? await api.bootstrapAllData()
-            checkClipboardForSoundCloudLink()
         }
     }
 
@@ -225,117 +209,6 @@ struct MainTabView: View {
             libraryPath.append(route)
         case .search:
             searchPath.append(route)
-        }
-    }
-
-    // MARK: - Перехват ссылок soundcloud.com / on.soundcloud.com из буфера обмена
-
-    private func clipboardToastBanner(urlString: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "link.circle.fill")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(theme.accentColor)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Открыть ссылку SoundCloud")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(urlString.replacingOccurrences(of: "https://", with: ""))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            if isResolvingClipboardLink {
-                ProgressView()
-                    .scaleEffect(0.85)
-            } else {
-                Button {
-                    openClipboardSoundCloudLink(urlString)
-                } label: {
-                    Text("Открыть")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(theme.accentColor))
-                }
-                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
-            }
-
-            Button {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                    pendingClipboardURL = nil
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
-    }
-
-    private func checkClipboardForSoundCloudLink() {
-        guard UIPasteboard.general.hasURLs || UIPasteboard.general.hasStrings else { return }
-        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return }
-
-        guard let extracted = extractSoundCloudURL(from: raw),
-              extracted != lastPromptedClipboardURL else { return }
-
-        lastPromptedClipboardURL = extracted
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-            pendingClipboardURL = extracted
-        }
-    }
-
-    private func extractSoundCloudURL(from text: String) -> String? {
-        let pattern = #"https?://(?:www\.|m\.|on\.)?soundcloud\.com/[^\s]+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-              let swiftRange = Range(match.range, in: text) else { return nil }
-        return String(text[swiftRange])
-    }
-
-    private func openClipboardSoundCloudLink(_ urlString: String) {
-        isResolvingClipboardLink = true
-        Task {
-            do {
-                let entity = try await api.resolveSoundCloudURL(urlString)
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                    pendingClipboardURL = nil
-                }
-                switch entity {
-                case .track(let track):
-                    player.playTrack(track, in: [track])
-                    fullPlayerInitialMode = .artwork
-                    isFullPlayerPresented = true
-                case .playlist(let playlist):
-                    if playlist.isAlbumRelease {
-                        router.navigateFromAnywhere(.release(.album(playlist)))
-                    } else {
-                        router.navigateFromAnywhere(.collection(.playlist(playlist)))
-                    }
-                case .user(let artist):
-                    router.navigateFromAnywhere(.artist(artist))
-                }
-            } catch {
-                player.showToast("Не удалось открыть ссылку SoundCloud")
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                    pendingClipboardURL = nil
-                }
-            }
-            isResolvingClipboardLink = false
         }
     }
 }
@@ -352,9 +225,11 @@ struct TrackRowView: View {
     var contextQueue: [SCTrack]? = nil
     var showArtwork: Bool = true
     var subtitlePrefix: String? = nil
+    var onRemoveFromPlaylist: (() -> Void)? = nil
 
     @State private var shareSheetItem: ShareSheetItem?
     @State private var showAudioSourceSheet: Bool = false
+    @State private var showAddToPlaylistSheet: Bool = false
 
     var body: some View {
         let isCurrent = (player.currentTrack?.id == track.id)
@@ -513,6 +388,11 @@ struct TrackRowView: View {
         .sheet(isPresented: $showAudioSourceSheet) {
             AudioSourcePickerSheetView(track: track)
         }
+        .sheet(isPresented: $showAddToPlaylistSheet) {
+            AddToPlaylistSheetView(track: track)
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
     }
 
     @ViewBuilder
@@ -527,6 +407,20 @@ struct TrackRowView: View {
             player.appendToQueue(track)
         } label: {
             Label("Добавить в конец очереди", systemImage: "text.append")
+        }
+
+        Button {
+            showAddToPlaylistSheet = true
+        } label: {
+            Label("Добавить в плейлист…", systemImage: "text.badge.plus")
+        }
+
+        if let onRemoveFromPlaylist {
+            Button(role: .destructive) {
+                onRemoveFromPlaylist()
+            } label: {
+                Label("Убрать из плейлиста", systemImage: "minus.circle")
+            }
         }
 
         Button {

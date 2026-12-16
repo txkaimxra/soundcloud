@@ -61,12 +61,24 @@
             <svg viewBox="0 0 20 20" width="17" height="17"><path d="M10 17.2l-1.2-1.1C4.5 12.2 2 9.9 2 6.8 2 4.4 3.9 2.6 6.2 2.6c1.4 0 2.8.7 3.8 1.8 1-1.1 2.4-1.8 3.8-1.8 2.3 0 4.2 1.8 4.2 4.2 0 3.1-2.5 5.4-6.8 9.3L10 17.2z" fill="currentColor"/></svg>
             <span>Любимые треки</span>
           </button>
+          <button class="side-item" data-route="albums">
+            <svg viewBox="0 0 20 20" width="17" height="17"><rect x="3" y="5" width="14" height="12" rx="2.2" fill="currentColor"/><path d="M5.5 3h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <span>Альбомы</span>
+          </button>
           <button class="side-item" data-route="artists">
             <svg viewBox="0 0 20 20" width="17" height="17"><circle cx="10" cy="6.5" r="3.4" fill="currentColor"/><path d="M3.8 17c.6-3.4 3.1-5.2 6.2-5.2s5.6 1.8 6.2 5.2" fill="currentColor"/></svg>
             <span>Артисты</span>
           </button>
 
-          <div class="side-section-label">Плейлисты</div>
+          <div id="sidebar-albums-wrap" class="hidden">
+            <div class="side-section-label">Избранные альбомы</div>
+            <div id="sidebar-albums" class="sidebar-playlists"></div>
+          </div>
+
+          <div class="side-section-head">
+            <div class="side-section-label" style="margin:0">Плейлисты</div>
+            <button id="btn-new-playlist" class="side-plus-btn" title="Создать плейлист">+</button>
+          </div>
           <div id="sidebar-playlists" class="sidebar-playlists"></div>
         </nav>
 
@@ -373,6 +385,40 @@
         <button class="icon-btn-sm modal-close" data-close="modal-sources">✕</button>
       </div>
       <div id="sources-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Create / Rename Playlist Modal -->
+  <div id="modal-create-playlist" class="modal-backdrop">
+    <div class="modal-card" style="max-width:420px">
+      <div class="modal-header">
+        <h2 id="pl-modal-title">Создать плейлист</h2>
+        <button class="icon-btn-sm modal-close" data-close="modal-create-playlist">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" style="margin-top:0">Название плейлиста</label>
+        <input id="pl-title-input" class="text-input" type="text" placeholder="Мой плейлист" autocomplete="off" />
+        <label id="pl-private-row" class="toggle-row" style="margin-top:12px">
+          <span>Приватный плейлист</span>
+          <input id="pl-private-input" type="checkbox" />
+        </label>
+        <div id="pl-modal-hint" class="field-hint">Плейлист сохранится в вашем аккаунте SoundCloud и синхронизируется с iPhone.</div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary modal-close" data-close="modal-create-playlist">Отмена</button>
+        <button id="btn-submit-playlist" class="btn-primary">Создать</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Track To Playlist Modal -->
+  <div id="modal-add-playlist" class="modal-backdrop">
+    <div class="modal-card" style="max-width:440px">
+      <div class="modal-header">
+        <h2>Добавить в плейлист</h2>
+        <button class="icon-btn-sm modal-close" data-close="modal-add-playlist">✕</button>
+      </div>
+      <div id="add-playlist-body" class="modal-body"></div>
     </div>
   </div>
 

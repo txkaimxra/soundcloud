@@ -38,6 +38,7 @@ struct FullPlayerView: View {
     @State private var showEqualizerSheet: Bool = false
     @State private var showAudioSourceSheet: Bool = false
     @State private var showConnectSheet: Bool = false
+    @State private var showAddToPlaylistSheet: Bool = false
     @State private var shareSheetItem: ShareSheetItem?
 
     init(
@@ -270,6 +271,13 @@ struct FullPlayerView: View {
             ConnectDevicesSheetView()
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
+        }
+        .sheet(isPresented: $showAddToPlaylistSheet) {
+            if let track = player.currentTrack {
+                AddToPlaylistSheetView(track: track)
+                    .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                    .tint(theme.accentColor)
+            }
         }
         .sheet(item: $shareSheetItem) { payload in
             ActivityShareSheet(items: payload.items)
@@ -684,6 +692,12 @@ struct FullPlayerView: View {
 
                 if let track {
                     Divider()
+
+                    Button {
+                        showAddToPlaylistSheet = true
+                    } label: {
+                        Label("Добавить в плейлист…", systemImage: "text.badge.plus")
+                    }
 
                     Button {
                         generateAndPresentShareCard(for: track)

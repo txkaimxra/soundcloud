@@ -32,6 +32,8 @@ pub struct AppConfig {
     pub pitch_shift: bool,
     pub volume: f32,
     pub connect_code: String,
+    pub saved_albums: Vec<serde_json::Value>,
+    pub removed_album_ids: Vec<i64>,
 }
 
 impl Default for AppConfig {
@@ -53,6 +55,8 @@ impl Default for AppConfig {
             pitch_shift: true,
             volume: 0.85,
             connect_code: generate_pair_code(),
+            saved_albums: Vec::new(),
+            removed_album_ids: Vec::new(),
         }
     }
 }

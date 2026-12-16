@@ -45,6 +45,7 @@ enum CollectionDetailMode: Hashable, Identifiable {
 }
 
 struct PlaylistDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var api = SoundCloudAPI.shared
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -57,6 +58,16 @@ struct PlaylistDetailView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
     @State private var filterQuery: String = ""
+    @State private var showRenameAlert: Bool = false
+    @State private var renameInput: String = ""
+    @State private var customPlaylistTitle: String? = nil
+
+    private var ownEditablePlaylist: SCPlaylist? {
+        if case .playlist(let pl) = mode, let myID = api.currentUser?.id, pl.user?.id == myID {
+            return pl
+        }
+        return nil
+    }
 
     private var activeTracks: [SCTrack] {
         switch mode {
@@ -153,10 +164,22 @@ struct PlaylistDetailView: View {
             } else {
                 Section {
                     ForEach(filteredTracks) { track in
-                        TrackRowView(track: track, contextQueue: filteredTracks)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-                            .alignmentGuide(.listRowSeparatorLeading) { _ in 58 }
-                            .listRowBackground(theme.backgroundColor(in: systemScheme))
+                        TrackRowView(
+                            track: track,
+                            contextQueue: filteredTracks,
+                            onRemoveFromPlaylist: ownEditablePlaylist.map { pl in
+                                {
+                                    Task {
+                                        try? await api.removeTrack(trackID: track.id, fromPlaylist: pl.id)
+                                        loadedTracks.removeAll { $0.id == track.id }
+                                        player.showToast("Трек убран из плейлиста", icon: "minus.circle")
+                                    }
+                                }
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 58 }
+                        .listRowBackground(theme.backgroundColor(in: systemScheme))
                     }
                 }
             }
@@ -169,11 +192,66 @@ struct PlaylistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filterQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск в списке")
         .toolbar {
-            if mode != .offline && !activeTracks.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if mode != .offline && !activeTracks.isEmpty {
                     downloadAllToolbarButton
                 }
+                if case .playlist(let pl) = mode {
+                    Menu {
+                        if ownEditablePlaylist != nil {
+                            Button {
+                                renameInput = customPlaylistTitle ?? pl.displayTitle
+                                showRenameAlert = true
+                            } label: {
+                                Label("Переименовать плейлист", systemImage: "pencil")
+                            }
+
+                            Button(role: .destructive) {
+                                Task {
+                                    try? await api.deletePlaylist(playlistID: pl.id)
+                                    player.showToast("Плейлист удалён", icon: "trash")
+                                    dismiss()
+                                }
+                            } label: {
+                                Label("Удалить плейлист", systemImage: "trash")
+                            }
+                        } else {
+                            let isSaved = api.isPlaylistSaved(pl)
+                            Button(role: isSaved ? .destructive : nil) {
+                                Task {
+                                    let nowSaved = (try? await api.togglePlaylistLike(pl)) ?? false
+                                    player.showToast(
+                                        nowSaved ? "Добавлено в медиатеку" : "Удалено из медиатеки",
+                                        icon: nowSaved ? "star.fill" : "trash"
+                                    )
+                                }
+                            } label: {
+                                Label(
+                                    isSaved ? "Удалить из медиатеки" : "Добавить в медиатеку",
+                                    systemImage: isSaved ? "trash" : "star"
+                                )
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
             }
+        }
+        .alert("Переименовать плейлист", isPresented: $showRenameAlert) {
+            TextField("Название плейлиста", text: $renameInput)
+            Button("Сохранить") {
+                if let pl = ownEditablePlaylist {
+                    let clean = renameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { return }
+                    customPlaylistTitle = clean
+                    Task {
+                        try? await api.renamePlaylist(playlistID: pl.id, newTitle: clean)
+                        player.showToast("Плейлист переименован", icon: "checkmark.circle.fill")
+                    }
+                }
+            }
+            Button("Отмена", role: .cancel) {}
         }
         .task {
             await loadCollectionIfNeeded(force: false)
@@ -236,7 +314,7 @@ struct PlaylistDetailView: View {
             .padding(.top, 4)
 
             VStack(spacing: 4) {
-                Text(mode.title)
+                Text(customPlaylistTitle ?? mode.title)
                     .font(.system(size: 22, weight: .bold))
                     .multilineTextAlignment(.center)
                     .lineLimit(2)

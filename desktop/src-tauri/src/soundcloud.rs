@@ -209,6 +209,33 @@ impl SoundCloudState {
         Ok(())
     }
 
+    pub async fn api_json_mutate(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, String> {
+        let cid = self.ensure_client_id(false).await?;
+        let token = self.config.read().await.oauth_token.trim().to_string();
+        if token.is_empty() {
+            return Err("Необходим OAuth-токен".to_string());
+        }
+        let client = self.client.read().await.clone();
+        let url = format!("{}{}", API_BASE, path);
+        let resp = client
+            .request(method, &url)
+            .query(&[("client_id", cid)])
+            .header(header::AUTHORIZATION, format!("OAuth {}", token))
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status().as_u16()));
+        }
+        resp.json::<Value>().await.map_err(|e| e.to_string())
+    }
+
     pub async fn check_ping(&self) -> PingResult {
         let start = Instant::now();
         match self.ensure_client_id(false).await {
@@ -297,17 +324,23 @@ impl SoundCloudState {
             }
         }
 
-        // 2. Библиотека (/me/library/all)
-        if let Ok(val) = self
-            .api_get("/me/library/all", &[("limit", "50".to_string())], true)
-            .await
-        {
-            if let Some(col) = val.get("collection").and_then(|v| v.as_array()) {
-                for item in col {
-                    if let Some(pl) = item.get("playlist") {
-                        if let Some(id) = pl.get("id").and_then(|v| v.as_i64()) {
-                            if seen.insert(id) {
-                                result.push(pl.clone());
+        // 2. Библиотека (/me/library/all) и лайкнутые альбомы/плейлисты (/users/{uid}/playlist_likes)
+        for lib_path in [
+            "/me/library/all".to_string(),
+            format!("/users/{}/playlist_likes", uid),
+            format!("/users/{}/likes", uid),
+        ] {
+            if let Ok(val) = self
+                .api_get(&lib_path, &[("limit", "60".to_string())], true)
+                .await
+            {
+                if let Some(col) = val.get("collection").and_then(|v| v.as_array()) {
+                    for item in col {
+                        if let Some(pl) = item.get("playlist") {
+                            if let Some(id) = pl.get("id").and_then(|v| v.as_i64()) {
+                                if seen.insert(id) {
+                                    result.push(pl.clone());
+                                }
                             }
                         }
                     }
@@ -316,6 +349,128 @@ impl SoundCloudState {
         }
 
         Ok(result)
+    }
+
+    pub async fn toggle_playlist_like(&self, playlist_id: i64, like: bool) -> Result<(), String> {
+        let uid = self.resolve_uid().await?;
+        let method = if like {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.api_mutate(method, &format!("/users/{}/playlist_likes/{}", uid, playlist_id))
+            .await
+    }
+
+    pub async fn create_playlist(
+        &self,
+        title: &str,
+        is_private: bool,
+        track_ids: Vec<i64>,
+    ) -> Result<Value, String> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Err("Введите название плейлиста".to_string());
+        }
+        let body = serde_json::json!({
+            "playlist": {
+                "title": clean,
+                "sharing": if is_private { "private" } else { "public" },
+                "tracks": track_ids,
+            }
+        });
+        self.api_json_mutate(reqwest::Method::POST, "/playlists", &body)
+            .await
+    }
+
+    pub async fn add_track_to_playlist(
+        &self,
+        playlist_id: i64,
+        track_id: i64,
+    ) -> Result<Value, String> {
+        let pl = self
+            .api_get(&format!("/playlists/{}", playlist_id), &[], true)
+            .await?;
+        let mut ids: Vec<i64> = pl
+            .get("tracks")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| t.get("id").and_then(|x| x.as_i64()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !ids.contains(&track_id) {
+            ids.push(track_id);
+        }
+        let body = serde_json::json!({
+            "playlist": {
+                "tracks": ids,
+            }
+        });
+        self.api_json_mutate(
+            reqwest::Method::PUT,
+            &format!("/playlists/{}", playlist_id),
+            &body,
+        )
+        .await
+    }
+
+    pub async fn remove_track_from_playlist(
+        &self,
+        playlist_id: i64,
+        track_id: i64,
+    ) -> Result<Value, String> {
+        let pl = self
+            .api_get(&format!("/playlists/{}", playlist_id), &[], true)
+            .await?;
+        let ids: Vec<i64> = pl
+            .get("tracks")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| t.get("id").and_then(|x| x.as_i64()))
+                    .filter(|&id| id != track_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let body = serde_json::json!({
+            "playlist": {
+                "tracks": ids,
+            }
+        });
+        self.api_json_mutate(
+            reqwest::Method::PUT,
+            &format!("/playlists/{}", playlist_id),
+            &body,
+        )
+        .await
+    }
+
+    pub async fn rename_playlist(&self, playlist_id: i64, title: &str) -> Result<Value, String> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Err("Введите название".to_string());
+        }
+        let body = serde_json::json!({
+            "playlist": {
+                "title": clean,
+            }
+        });
+        self.api_json_mutate(
+            reqwest::Method::PUT,
+            &format!("/playlists/{}", playlist_id),
+            &body,
+        )
+        .await
+    }
+
+    pub async fn delete_playlist(&self, playlist_id: i64) -> Result<(), String> {
+        self.api_mutate(
+            reqwest::Method::DELETE,
+            &format!("/playlists/{}", playlist_id),
+        )
+        .await
     }
 
     pub async fn get_playlist_tracks(&self, playlist_id: i64) -> Result<Vec<Value>, String> {

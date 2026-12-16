@@ -79,11 +79,12 @@ pub mod win_dock {
     };
     use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-        IsWindowVisible, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST,
-        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-        WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+        FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindow,
+        GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos,
+        GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WS_BORDER, WS_CAPTION,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -278,57 +279,121 @@ pub mod win_dock {
         );
     }
 
-    /// Возвращает Some((r,g,b)), если панель задач видна и её цвет удалось замерить
-    pub unsafe fn maintain_topmost_over_taskbar(hwnd: HWND) -> Option<(u8, u8, u8)> {
+    unsafe fn window_class_name(hwnd: HWND) -> String {
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+
+    /// Проверяет, находится ли наше окно ВЫШЕ Shell_TrayWnd в Z-порядке без лишних вызовов SetWindowPos
+    unsafe fn is_above_taskbar(hwnd: HWND, tray_hwnd: HWND) -> bool {
+        let mut cur = GetWindow(tray_hwnd, GW_HWNDPREV);
+        let mut steps = 0;
+        while !cur.is_null() && steps < 96 {
+            if cur == hwnd {
+                return true;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV);
+            steps += 1;
+        }
+        false
+    }
+
+    /// Поддерживает мини-плеер строго поверх панели задач (без миганий и без ложного скрытия при клике на рабочий стол)
+    pub unsafe fn maintain_topmost_over_taskbar(hwnd: HWND, should_sample_color: bool) -> Option<(u8, u8, u8)> {
+        let tray_class = to_wide("Shell_TrayWnd");
+        let tray_hwnd = FindWindowW(tray_class.as_ptr(), std::ptr::null());
+        if tray_hwnd.is_null() {
+            return None;
+        }
+
         let slot = match compute_taskbar_slot() {
             Ok(s) => s,
             Err(_) => return None,
         };
 
-        // Не перекрываем полноэкранные игры и видео
+        // Пропускаем ТОЛЬКО настоящие полноэкранные игры/видео (НЕ рабочий стол Progman/WorkerW и НЕ меню Пуск!)
         let fg = GetForegroundWindow();
-        if !fg.is_null() {
-            let tray_class = to_wide("Shell_TrayWnd");
-            let tray_hwnd = FindWindowW(tray_class.as_ptr(), std::ptr::null());
-            if !tray_hwnd.is_null() && fg != tray_hwnd && fg != hwnd {
-                let mut fg_rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                GetWindowRect(fg, &mut fg_rect);
-                let tr = slot.tray_rect;
-                if fg_rect.left <= tr.left
-                    && fg_rect.top <= 0
-                    && fg_rect.right >= tr.right
-                    && fg_rect.bottom >= tr.bottom
-                {
-                    SetWindowPos(
-                        hwnd,
-                        HWND_NOTOPMOST,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                    return None;
+        if !fg.is_null() && fg != tray_hwnd && fg != hwnd {
+            let cls = window_class_name(fg);
+            let is_shell_surface = matches!(
+                cls.as_str(),
+                "Progman"
+                    | "WorkerW"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "NotifyIconOverflowWindow"
+                    | "Windows.UI.Core.CoreWindow"
+                    | "XamlExplorerHostIslandWindow"
+                    | "SearchPane"
+            );
+            if !is_shell_surface {
+                let fg_style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+                let has_caption = (fg_style & WS_CAPTION) != 0;
+                if !has_caption {
+                    let mut fg_rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    GetWindowRect(fg, &mut fg_rect);
+                    let tr = slot.tray_rect;
+                    if fg_rect.left <= tr.left
+                        && fg_rect.top <= 0
+                        && fg_rect.right >= tr.right
+                        && fg_rect.bottom >= tr.bottom
+                    {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        return None;
+                    }
                 }
             }
         }
 
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            slot.x,
-            slot.y,
-            slot.width,
-            slot.height,
-            SWP_NOACTIVATE,
-        );
+        // Проверяем текущую геометрию и Z-порядок: вызываем SetWindowPos ТОЛЬКО когда панель задач реально перекрыла виджет или сдвинулась
+        let mut cur_rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetWindowRect(hwnd, &mut cur_rect);
+        let pos_matches = cur_rect.left == slot.x
+            && cur_rect.top == slot.y
+            && (cur_rect.right - cur_rect.left) == slot.width
+            && (cur_rect.bottom - cur_rect.top) == slot.height;
+        let visible = IsWindowVisible(hwnd) != 0;
+        let above = is_above_taskbar(hwnd, tray_hwnd);
 
-        sample_taskbar_rgb(slot)
+        if !visible || !pos_matches || !above {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                slot.x,
+                slot.y,
+                slot.width,
+                slot.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+
+        if should_sample_color {
+            sample_taskbar_rgb(slot)
+        } else {
+            None
+        }
     }
 }
 
@@ -338,17 +403,22 @@ fn ensure_watcher(app: &AppHandle) {
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(350));
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(65));
+        let mut tick_count: u32 = 0;
         loop {
             interval.tick().await;
             if !MINI_ACTIVE.load(Ordering::Relaxed) {
                 continue;
             }
+            tick_count = tick_count.wrapping_add(1);
+            let sample_color = (tick_count % 12) == 1;
             if let Some(win) = handle.get_webview_window("taskbar-mini") {
                 #[cfg(windows)]
                 {
                     if let Ok(raw) = win.hwnd() {
-                        let sampled = unsafe { win_dock::maintain_topmost_over_taskbar(raw.0 as _) };
+                        let sampled = unsafe {
+                            win_dock::maintain_topmost_over_taskbar(raw.0 as _, sample_color)
+                        };
                         if let Some((r, g, b)) = sampled {
                             let hex = format!("#{:02x}{:02x}{:02x}", r, g, b);
                             let bridge = handle.state::<Arc<MiniBridge>>();

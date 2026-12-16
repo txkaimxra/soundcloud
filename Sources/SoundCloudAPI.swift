@@ -77,6 +77,8 @@ final class SoundCloudAPI: ObservableObject {
     @Published private(set) var likedTrackIDs: Set<Int> = []
     @Published private(set) var repostedTrackIDs: Set<Int> = []
     @Published private(set) var playlists: [SCPlaylist] = []
+    @Published private(set) var savedAlbums: [SCPlaylist] = []
+    @Published private(set) var savedAlbumIDs: Set<Int> = []
     @Published private(set) var followedArtists: [SCUser] = []
     @Published private(set) var streamItems: [SCStreamItem] = []
     @Published private(set) var recommendedTracks: [SCTrack] = []
@@ -88,6 +90,25 @@ final class SoundCloudAPI: ObservableObject {
     private enum Keys {
         static let tokenKeychain = "sc.oauth.token"
         static let cachedClientID = "sc.cached.client_id"
+        static let localSavedAlbums = "sc.saved.albums.v1"
+        static let localRemovedAlbums = "sc.removed.albums.v1"
+    }
+
+    var recentLibraryCollections: [SCPlaylist] {
+        var seen = Set<Int>()
+        var combined: [SCPlaylist] = []
+        for al in savedAlbums where seen.insert(al.id).inserted {
+            combined.append(al)
+        }
+        for pl in playlists where seen.insert(pl.id).inserted {
+            combined.append(pl)
+        }
+        return combined
+    }
+
+    var editableUserPlaylists: [SCPlaylist] {
+        guard let myID = currentUser?.id else { return [] }
+        return playlists.filter { $0.user?.id == myID && !$0.isAlbumRelease }
     }
 
     var isAuthenticated: Bool {
@@ -98,6 +119,11 @@ final class SoundCloudAPI: ObservableObject {
         let savedToken = KeychainHelper.readString(account: Keys.tokenKeychain) ?? ""
         self.oauthToken = Self.normalizeToken(savedToken)
         self.clientID = UserDefaults.standard.string(forKey: Keys.cachedClientID) ?? defaultFallbackClientID
+        if let data = UserDefaults.standard.data(forKey: Keys.localSavedAlbums),
+           let decoded = try? JSONDecoder().decode([SCPlaylist].self, from: data) {
+            self.savedAlbums = decoded
+            self.savedAlbumIDs = Set(decoded.map(\.id))
+        }
     }
 
     static func normalizeToken(_ raw: String) -> String {
@@ -315,10 +341,26 @@ final class SoundCloudAPI: ObservableObject {
             uid = try await fetchCurrentUser().id
         }
 
-        var collected: [SCPlaylist] = []
-        var seen = Set<Int>()
+        let removedSet = loadRemovedAlbumIDs()
+        var collectedPlaylists: [SCPlaylist] = []
+        var collectedAlbums: [SCPlaylist] = loadPersistedSavedAlbums().filter { !removedSet.contains($0.id) }
+        var seenPlaylists = Set<Int>()
+        var seenAlbums = Set<Int>(collectedAlbums.map(\.id))
 
-        // 1. Плейлисты пользователя через актуальный API v2 /users/{id}/playlists_without_albums (вместо удалённого /me/playlists)
+        func ingest(_ pl: SCPlaylist, forcePlaylist: Bool = false) {
+            if !forcePlaylist && pl.isAlbumRelease {
+                guard !removedSet.contains(pl.id) else { return }
+                if seenAlbums.insert(pl.id).inserted {
+                    collectedAlbums.append(pl)
+                }
+            } else {
+                if seenPlaylists.insert(pl.id).inserted {
+                    collectedPlaylists.append(pl)
+                }
+            }
+        }
+
+        // 1. Собственные плейлисты пользователя (/users/{id}/playlists_without_albums)
         if let userPls: SCCollectionResponse<SCPlaylist> = try? await requestJSON(
             path: "/users/\(uid)/playlists_without_albums",
             query: [
@@ -327,8 +369,8 @@ final class SoundCloudAPI: ObservableObject {
             ],
             requiresAuth: true
         ) {
-            for pl in userPls.collection where seen.insert(pl.id).inserted {
-                collected.append(pl)
+            for pl in userPls.collection {
+                ingest(pl, forcePlaylist: true)
             }
         } else if let allUserPls: SCCollectionResponse<SCPlaylist> = try? await requestJSON(
             path: "/users/\(uid)/playlists",
@@ -338,42 +380,60 @@ final class SoundCloudAPI: ObservableObject {
             ],
             requiresAuth: true
         ) {
-            for pl in allUserPls.collection where seen.insert(pl.id).inserted {
-                collected.append(pl)
+            for pl in allUserPls.collection {
+                ingest(pl)
             }
         }
 
-        // 2. Сохранённые / лайкнутые плейлисты из библиотеки (/me/library/all)
+        // 2. Сохранённые альбомы и плейлисты из библиотеки (/me/library/all)
         if let libResponse: SCCollectionResponse<SCLikeWrapper> = try? await requestJSON(
             path: "/me/library/all",
-            query: [URLQueryItem(name: "limit", value: "50")],
+            query: [URLQueryItem(name: "limit", value: "60")],
             requiresAuth: true
         ) {
             for item in libResponse.collection {
-                if let pl = item.playlist, seen.insert(pl.id).inserted {
-                    collected.append(pl)
+                if let pl = item.playlist {
+                    ingest(pl)
                 }
             }
         }
 
-        // 3. Лайкнутые плейлисты из /users/{id}/likes
+        // 3. Лайкнутые плейлисты и альбомы из /users/{id}/playlist_likes и /users/{id}/likes
+        if let plLikes: SCCollectionResponse<SCLikeWrapper> = try? await requestJSON(
+            path: "/users/\(uid)/playlist_likes",
+            query: [
+                URLQueryItem(name: "limit", value: "60"),
+                URLQueryItem(name: "linked_partitioning", value: "1")
+            ],
+            requiresAuth: true
+        ) {
+            for item in plLikes.collection {
+                if let pl = item.playlist {
+                    ingest(pl)
+                }
+            }
+        }
+
         if let likesResponse: SCCollectionResponse<SCLikeWrapper> = try? await requestJSON(
             path: "/users/\(uid)/likes",
             query: [
-                URLQueryItem(name: "limit", value: "50"),
+                URLQueryItem(name: "limit", value: "60"),
                 URLQueryItem(name: "linked_partitioning", value: "1")
             ],
             requiresAuth: true
         ) {
             for item in likesResponse.collection {
-                if let pl = item.playlist, seen.insert(pl.id).inserted {
-                    collected.append(pl)
+                if let pl = item.playlist {
+                    ingest(pl)
                 }
             }
         }
 
-        self.playlists = collected
-        return collected
+        self.playlists = collectedPlaylists
+        self.savedAlbums = collectedAlbums
+        self.savedAlbumIDs = Set(collectedAlbums.map(\.id))
+        persistSavedAlbums(collectedAlbums)
+        return collectedPlaylists
     }
 
     func fetchFollowings(userID: Int? = nil) async throws -> [SCUser] {
@@ -851,6 +911,277 @@ final class SoundCloudAPI: ObservableObject {
         }
     }
 
+    // MARK: - Избранные альбомы и создание/редактирование плейлистов
+
+    private func loadPersistedSavedAlbums() -> [SCPlaylist] {
+        guard let data = UserDefaults.standard.data(forKey: Keys.localSavedAlbums),
+              let decoded = try? JSONDecoder().decode([SCPlaylist].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    private func persistSavedAlbums(_ list: [SCPlaylist]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: Keys.localSavedAlbums)
+        }
+    }
+
+    private func loadRemovedAlbumIDs() -> Set<Int> {
+        let arr = (UserDefaults.standard.array(forKey: Keys.localRemovedAlbums) as? [Int]) ?? []
+        return Set(arr)
+    }
+
+    private func saveRemovedAlbumIDs(_ set: Set<Int>) {
+        UserDefaults.standard.set(Array(set), forKey: Keys.localRemovedAlbums)
+    }
+
+    func isReleaseInLibrary(album: SCPlaylist?, singleTrack: SCTrack?) -> Bool {
+        if let album {
+            return savedAlbumIDs.contains(album.id) || playlists.contains(where: { $0.id == album.id })
+        }
+        if let tr = singleTrack {
+            return savedAlbumIDs.contains(-tr.id)
+        }
+        return false
+    }
+
+    func addReleaseToLibrary(album: SCPlaylist?, singleTrack: SCTrack?, tracks: [SCTrack]) async throws {
+        var removed = loadRemovedAlbumIDs()
+        if let album {
+            removed.remove(album.id)
+            saveRemovedAlbumIDs(removed)
+
+            var enriched = album
+            if (enriched.tracks == nil || enriched.tracks?.isEmpty == true) && !tracks.isEmpty {
+                enriched = SCPlaylist(
+                    id: album.id,
+                    title: album.title,
+                    description: album.description,
+                    artworkURL: album.artworkURL ?? tracks.first?.artworkURL,
+                    trackCount: max(album.trackCount ?? 0, tracks.count),
+                    duration: album.duration,
+                    isAlbum: true,
+                    setType: album.setType ?? "album",
+                    genre: album.genre,
+                    permalinkURL: album.permalinkURL,
+                    createdAt: album.createdAt,
+                    releaseDate: album.releaseDate,
+                    displayDate: album.displayDate,
+                    user: album.user,
+                    tracks: tracks
+                )
+            }
+            savedAlbums.removeAll { $0.id == enriched.id }
+            savedAlbums.insert(enriched, at: 0)
+            savedAlbumIDs.insert(enriched.id)
+            persistSavedAlbums(savedAlbums)
+
+            if enriched.id > 0 && isAuthenticated {
+                let uid: Int
+                if let cur = currentUser?.id {
+                    uid = cur
+                } else {
+                    uid = try await fetchCurrentUser().id
+                }
+                try? await requestEmpty(
+                    method: "PUT",
+                    path: "/users/\(uid)/playlist_likes/\(enriched.id)",
+                    requiresAuth: true
+                )
+            }
+        } else if let tr = singleTrack {
+            let syntheticID = -tr.id
+            removed.remove(syntheticID)
+            saveRemovedAlbumIDs(removed)
+
+            let singleRelease = SCPlaylist(
+                id: syntheticID,
+                title: tr.displayTitle,
+                description: nil,
+                artworkURL: tr.artworkURL,
+                trackCount: max(1, tracks.count),
+                duration: tr.fullDuration ?? tr.duration,
+                isAlbum: true,
+                setType: "single",
+                genre: tr.genre,
+                permalinkURL: tr.permalinkURL,
+                createdAt: tr.createdAt,
+                releaseDate: tr.releaseDate,
+                displayDate: tr.displayDate,
+                user: tr.user,
+                tracks: tracks.isEmpty ? [tr] : tracks
+            )
+            savedAlbums.removeAll { $0.id == syntheticID }
+            savedAlbums.insert(singleRelease, at: 0)
+            savedAlbumIDs.insert(syntheticID)
+            persistSavedAlbums(savedAlbums)
+        }
+    }
+
+    func removeReleaseFromLibrary(album: SCPlaylist?, singleTrack: SCTrack?) async throws {
+        var removed = loadRemovedAlbumIDs()
+        if let album {
+            removed.insert(album.id)
+            saveRemovedAlbumIDs(removed)
+
+            savedAlbums.removeAll { $0.id == album.id }
+            savedAlbumIDs.remove(album.id)
+            playlists.removeAll { $0.id == album.id }
+            persistSavedAlbums(savedAlbums)
+
+            if album.id > 0 && isAuthenticated {
+                let uid: Int
+                if let cur = currentUser?.id {
+                    uid = cur
+                } else {
+                    uid = try await fetchCurrentUser().id
+                }
+                try? await requestEmpty(
+                    method: "DELETE",
+                    path: "/users/\(uid)/playlist_likes/\(album.id)",
+                    requiresAuth: true
+                )
+            }
+        } else if let tr = singleTrack {
+            let syntheticID = -tr.id
+            removed.insert(syntheticID)
+            saveRemovedAlbumIDs(removed)
+
+            savedAlbums.removeAll { $0.id == syntheticID }
+            savedAlbumIDs.remove(syntheticID)
+            persistSavedAlbums(savedAlbums)
+        }
+    }
+
+    func isPlaylistSaved(_ playlist: SCPlaylist) -> Bool {
+        if let myID = currentUser?.id, playlist.user?.id == myID {
+            return true
+        }
+        return playlists.contains(where: { $0.id == playlist.id }) || savedAlbumIDs.contains(playlist.id)
+    }
+
+    func togglePlaylistLike(_ playlist: SCPlaylist) async throws -> Bool {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let uid: Int
+        if let cur = currentUser?.id {
+            uid = cur
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+        let exists = playlists.contains(where: { $0.id == playlist.id })
+        if exists {
+            playlists.removeAll { $0.id == playlist.id }
+            try await requestEmpty(method: "DELETE", path: "/users/\(uid)/playlist_likes/\(playlist.id)", requiresAuth: true)
+            return false
+        } else {
+            playlists.insert(playlist, at: 0)
+            try await requestEmpty(method: "PUT", path: "/users/\(uid)/playlist_likes/\(playlist.id)", requiresAuth: true)
+            return true
+        }
+    }
+
+    /// Создание нового плейлиста на SoundCloud (`POST /playlists`)
+    func createPlaylist(title: String, isPrivate: Bool = false, initialTracks: [SCTrack] = []) async throws -> SCPlaylist {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { throw SoundCloudAPIError.invalidURL }
+
+        let payload: [String: Any] = [
+            "playlist": [
+                "title": cleanTitle,
+                "sharing": isPrivate ? "private" : "public",
+                "tracks": initialTracks.map(\.id)
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let created: SCPlaylist = try await requestJSON(
+            method: "POST",
+            path: "/playlists",
+            body: body,
+            requiresAuth: true
+        )
+        playlists.removeAll { $0.id == created.id }
+        playlists.insert(created, at: 0)
+        return created
+    }
+
+    /// Добавление трека в существующий плейлист пользователя (`PUT /playlists/{id}`)
+    func addTrack(_ track: SCTrack, toPlaylist playlistID: Int) async throws {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let full: SCPlaylist = try await requestJSON(path: "/playlists/\(playlistID)", requiresAuth: true)
+        var trackIDs = (full.tracks ?? []).map(\.id)
+        if !trackIDs.contains(track.id) {
+            trackIDs.append(track.id)
+        }
+        let payload: [String: Any] = [
+            "playlist": [
+                "tracks": trackIDs
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let updated: SCPlaylist = try await requestJSON(
+            method: "PUT",
+            path: "/playlists/\(playlistID)",
+            body: body,
+            requiresAuth: true
+        )
+        if let idx = playlists.firstIndex(where: { $0.id == playlistID }) {
+            playlists[idx] = updated
+        }
+    }
+
+    /// Удаление трека из собственного плейлиста (`PUT /playlists/{id}`)
+    func removeTrack(trackID: Int, fromPlaylist playlistID: Int) async throws {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let full: SCPlaylist = try await requestJSON(path: "/playlists/\(playlistID)", requiresAuth: true)
+        let trackIDs = (full.tracks ?? []).map(\.id).filter { $0 != trackID }
+        let payload: [String: Any] = [
+            "playlist": [
+                "tracks": trackIDs
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let updated: SCPlaylist = try await requestJSON(
+            method: "PUT",
+            path: "/playlists/\(playlistID)",
+            body: body,
+            requiresAuth: true
+        )
+        if let idx = playlists.firstIndex(where: { $0.id == playlistID }) {
+            playlists[idx] = updated
+        }
+    }
+
+    /// Переименование собственного плейлиста (`PUT /playlists/{id}`)
+    func renamePlaylist(playlistID: Int, newTitle: String) async throws {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let cleanTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return }
+        let payload: [String: Any] = [
+            "playlist": [
+                "title": cleanTitle
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let updated: SCPlaylist = try await requestJSON(
+            method: "PUT",
+            path: "/playlists/\(playlistID)",
+            body: body,
+            requiresAuth: true
+        )
+        if let idx = playlists.firstIndex(where: { $0.id == playlistID }) {
+            playlists[idx] = updated
+        }
+    }
+
+    /// Удаление собственного плейлиста (`DELETE /playlists/{id}`)
+    func deletePlaylist(playlistID: Int) async throws {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        playlists.removeAll { $0.id == playlistID }
+        try await requestEmpty(method: "DELETE", path: "/playlists/\(playlistID)", requiresAuth: true)
+    }
+
     // MARK: - Выбор совместимого потока (стандартные hls / progressive + поиск совместимой версии на SoundCloud)
 
     private static func isStandardCompatibleTranscoding(_ t: SCTranscoding) -> Bool {
@@ -1152,6 +1483,7 @@ final class SoundCloudAPI: ObservableObject {
         path: String? = nil,
         fullURLString: String? = nil,
         query: [URLQueryItem] = [],
+        body: Data? = nil,
         requiresAuth: Bool = false
     ) async throws -> T {
         let data = try await executeRequest(
@@ -1159,6 +1491,7 @@ final class SoundCloudAPI: ObservableObject {
             path: path,
             fullURLString: fullURLString,
             query: query,
+            body: body,
             requiresAuth: requiresAuth,
             allowClientIDRetry: true
         )
@@ -1169,6 +1502,7 @@ final class SoundCloudAPI: ObservableObject {
         method: String,
         path: String,
         query: [URLQueryItem] = [],
+        body: Data? = nil,
         requiresAuth: Bool = true
     ) async throws {
         _ = try await executeRequest(
@@ -1176,6 +1510,7 @@ final class SoundCloudAPI: ObservableObject {
             path: path,
             fullURLString: nil,
             query: query,
+            body: body,
             requiresAuth: requiresAuth,
             allowClientIDRetry: true
         )
@@ -1186,6 +1521,7 @@ final class SoundCloudAPI: ObservableObject {
         path: String?,
         fullURLString: String?,
         query: [URLQueryItem],
+        body: Data? = nil,
         requiresAuth: Bool,
         allowClientIDRetry: Bool
     ) async throws -> Data {
@@ -1221,6 +1557,10 @@ final class SoundCloudAPI: ObservableObject {
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         request.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
         request.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
 
         if requiresAuth || !oauthToken.isEmpty {
             if !oauthToken.isEmpty {
@@ -1253,6 +1593,7 @@ final class SoundCloudAPI: ObservableObject {
                     path: path,
                     fullURLString: fullURLString,
                     query: cleanQuery,
+                    body: body,
                     requiresAuth: requiresAuth,
                     allowClientIDRetry: false
                 )
