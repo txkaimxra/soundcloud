@@ -52,10 +52,29 @@ pub fn sha256_prefix(input: &str, len: usize) -> String {
     hex.chars().take(len).collect()
 }
 
+pub fn extract_sc_user_id(oauth_token: &str) -> Option<String> {
+    let trimmed = oauth_token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Формат токена SoundCloud: 2-<app_id>-<user_id>-<session_secret>
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    if parts.len() >= 3 && !parts[2].is_empty() && parts[2].chars().all(|c| c.is_ascii_digit()) {
+        return Some(parts[2].to_string());
+    }
+    None
+}
+
 pub fn compute_acct_room(oauth_token: &str) -> Option<String> {
     let trimmed = oauth_token.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if let Some(uid) = extract_sc_user_id(trimmed) {
+        return Some(format!(
+            "acct_{}",
+            sha256_prefix(&format!("cloudx-uid-v2:{}", uid), 24)
+        ));
     }
     Some(format!(
         "acct_{}",
@@ -73,7 +92,7 @@ pub fn compute_pin_room(code: &str) -> String {
 
 pub fn detect_lan_ips() -> Vec<String> {
     let mut ips = Vec::new();
-    for target in ["8.8.8.8:80", "1.1.1.1:80", "192.168.1.1:80", "192.168.0.1:80"] {
+    for target in ["192.168.0.1:80", "192.168.1.1:80", "10.0.0.1:80", "8.8.8.8:80", "1.1.1.1:80"] {
         if let Ok(sock) = StdUdpSocket::bind("0.0.0.0:0") {
             if sock.connect(target).is_ok() {
                 if let Ok(local) = sock.local_addr() {
@@ -85,6 +104,16 @@ pub fn detect_lan_ips() -> Vec<String> {
             }
         }
     }
+    // Приоритет домашней Wi-Fi подсети 192.168.* и 10.* выше виртуальных адаптеров 172.*
+    ips.sort_by_key(|ip| {
+        if ip.starts_with("192.168.") {
+            0
+        } else if ip.starts_with("10.") {
+            1
+        } else {
+            2
+        }
+    });
     ips
 }
 

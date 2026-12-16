@@ -1,7 +1,9 @@
+import AVFoundation
 import Combine
 import CryptoKit
 import Darwin
 import Foundation
+import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -241,9 +243,30 @@ final class RemoteConnectManager: ObservableObject {
         return String(hex.prefix(length))
     }
 
+    private var silentKeepAlivePlayer: AVAudioPlayer?
+    private var hwVolumeCancellable: AnyCancellable?
+    private var lastObservedSystemVolume: Float = 0.5
+    private var isRecenteringSystemVolume: Bool = false
+    private var hiddenRecenterVolumeView: MPVolumeView?
+    private var lastEndPingAt: Date = .distantPast
+
+    static func extractSCUserID(from token: String) -> String? {
+        let parts = token.split(separator: "-")
+        if parts.count >= 3, !parts[2].isEmpty, parts[2].allSatisfy(\.isNumber) {
+            return String(parts[2])
+        }
+        return nil
+    }
+
     var accountRoomKey: String? {
+        if let uid = SoundCloudAPI.shared.currentUser?.id, uid > 0 {
+            return "acct_" + Self.sha256Prefix("cloudx-uid-v2:\(uid)")
+        }
         let tok = SoundCloudAPI.shared.oauthToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tok.isEmpty else { return nil }
+        if let uid = Self.extractSCUserID(from: tok) {
+            return "acct_" + Self.sha256Prefix("cloudx-uid-v2:\(uid)")
+        }
         return "acct_" + Self.sha256Prefix("scplus-connect-v1:\(tok)")
     }
 
@@ -674,13 +697,18 @@ final class RemoteConnectManager: ObservableObject {
             SoundCloudAPI.shared.mergeSyncedSavedSingles(decodedSingles)
         }
 
-        if isControllingRemote && activeDeviceID == updated.id {
+        let matchesActive = (activeDeviceID == updated.id || activeDeviceID == updated.roomKey || availableDevices.count == 1)
+        if isControllingRemote && matchesActive {
+            if activeDeviceID != updated.id {
+                activeDeviceID = updated.id
+            }
             if Date() > volumeLockUntil {
                 withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.80)) {
                     remoteVolume = volume
                 }
             }
             AudioPlayerManager.shared.applyMirroredRemoteState(updated)
+            syncSilentKeepAlive(isPlaying: updated.isPlaying)
         }
     }
 
@@ -694,6 +722,129 @@ final class RemoteConnectManager: ObservableObject {
         let nextPos = min(availableDevices[idx].duration, availableDevices[idx].position + step)
         availableDevices[idx].position = nextPos
         AudioPlayerManager.shared.tickMirroredRemoteTime(nextPos, duration: availableDevices[idx].duration)
+
+        if nextPos >= availableDevices[idx].duration - 0.5,
+           Date().timeIntervalSince(lastEndPingAt) > 2.0 {
+            lastEndPingAt = Date()
+            sendAction("ping")
+        }
+    }
+
+    // MARK: - Тихий аудио-keepalive (для Dynamic Island / Lock Screen) и перехват физических кнопок громкости iPhone
+
+    private static func makeSilentWavData() -> Data {
+        let sampleRate: UInt32 = 8000
+        let numSamples: UInt32 = 8000 // 1 секунда идеальной тишины (0x00)
+        let dataSize: UInt32 = numSamples * 2
+        let chunkSize: UInt32 = 36 + dataSize
+        var d = Data()
+        d.append(contentsOf: "RIFF".utf8)
+        var le = chunkSize.littleEndian
+        d.append(Data(bytes: &le, count: 4))
+        d.append(contentsOf: "WAVEfmt ".utf8)
+        var sub1: UInt32 = 16
+        d.append(Data(bytes: &sub1, count: 4))
+        var fmt: UInt16 = 1
+        d.append(Data(bytes: &fmt, count: 2))
+        var ch: UInt16 = 1
+        d.append(Data(bytes: &ch, count: 2))
+        var sr = sampleRate.littleEndian
+        d.append(Data(bytes: &sr, count: 4))
+        var byteRate = (sampleRate * 2).littleEndian
+        d.append(Data(bytes: &byteRate, count: 4))
+        var blockAlign: UInt16 = 2
+        d.append(Data(bytes: &blockAlign, count: 2))
+        var bps: UInt16 = 16
+        d.append(Data(bytes: &bps, count: 2))
+        d.append(contentsOf: "data".utf8)
+        var ds = dataSize.littleEndian
+        d.append(Data(bytes: &ds, count: 4))
+        d.append(Data(count: Int(dataSize)))
+        return d
+    }
+
+    private func startRemoteAudioAndHardwareVolume() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+
+        if silentKeepAlivePlayer == nil {
+            if let player = try? AVAudioPlayer(data: Self.makeSilentWavData()) {
+                player.numberOfLoops = -1
+                player.volume = 0.01
+                player.prepareToPlay()
+                silentKeepAlivePlayer = player
+            }
+        }
+        silentKeepAlivePlayer?.play()
+
+        if hiddenRecenterVolumeView == nil {
+            let v = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 100, height: 40))
+            v.alpha = 0.001
+            if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+               let win = scene.windows.first {
+                win.addSubview(v)
+            }
+            hiddenRecenterVolumeView = v
+        }
+
+        lastObservedSystemVolume = session.outputVolume
+        if lastObservedSystemVolume <= 0.1 || lastObservedSystemVolume >= 0.9 {
+            recenterSystemVolumeSlider(to: 0.5)
+        }
+
+        hwVolumeCancellable?.cancel()
+        hwVolumeCancellable = session.publisher(for: \.outputVolume)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] newVol in
+                guard let self, self.isControllingRemote else { return }
+                if self.isRecenteringSystemVolume {
+                    self.lastObservedSystemVolume = newVol
+                    return
+                }
+                let delta = Double(newVol) - Double(self.lastObservedSystemVolume)
+                self.lastObservedSystemVolume = newVol
+                guard abs(delta) > 0.004 else { return }
+
+                let step = delta > 0 ? max(0.06, delta * 1.15) : min(-0.06, delta * 1.15)
+                let nextRemote = min(1.0, max(0.0, self.remoteVolume + step))
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self.setRemoteVolume(nextRemote, live: false)
+
+                if newVol <= 0.12 || newVol >= 0.88 {
+                    self.recenterSystemVolumeSlider(to: 0.5)
+                }
+            }
+    }
+
+    private func recenterSystemVolumeSlider(to target: Float) {
+        guard let v = hiddenRecenterVolumeView,
+              let slider = v.subviews.compactMap({ $0 as? UISlider }).first else { return }
+        isRecenteringSystemVolume = true
+        slider.value = target
+        lastObservedSystemVolume = target
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            self?.isRecenteringSystemVolume = false
+        }
+    }
+
+    private func syncSilentKeepAlive(isPlaying: Bool) {
+        guard isControllingRemote else { return }
+        if isPlaying {
+            if silentKeepAlivePlayer?.isPlaying != true {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                silentKeepAlivePlayer?.play()
+            }
+        } else {
+            silentKeepAlivePlayer?.pause()
+        }
+    }
+
+    private func stopRemoteAudioAndHardwareVolume() {
+        hwVolumeCancellable?.cancel()
+        hwVolumeCancellable = nil
+        silentKeepAlivePlayer?.stop()
+        silentKeepAlivePlayer = nil
     }
 
     // MARK: - Переключение звука (Handoff iPhone ↔ ПК) и отправка команд
@@ -709,6 +860,7 @@ final class RemoteConnectManager: ObservableObject {
         isControllingRemote = true
         remoteVolume = device.volume
         player.pauseLocalAudioForRemoteControl()
+        startRemoteAudioAndHardwareVolume()
 
         if handoffCurrentTrack, let track = localTrack {
             sendPlayTracks(track, queue: localQueue, startPosition: localTime, autoPlay: localWasPlaying || true)
@@ -755,6 +907,7 @@ final class RemoteConnectManager: ObservableObject {
         let shouldPlay = dev.isPlaying
 
         sendAction("pause")
+        stopRemoteAudioAndHardwareVolume()
         isControllingRemote = false
         activeDeviceID = nil
 
@@ -772,6 +925,7 @@ final class RemoteConnectManager: ObservableObject {
     }
 
     func disconnectRemoteControl() {
+        stopRemoteAudioAndHardwareVolume()
         isControllingRemote = false
         activeDeviceID = nil
         AudioPlayerManager.shared.refreshAfterRemoteDisconnect()

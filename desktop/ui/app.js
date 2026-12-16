@@ -161,7 +161,7 @@ function broadcastMiniState(overrideProgress = null) {
   invoke("push_mini_state", {
     miniState: {
       title: tr?.title || "Не исполняется",
-      artist: tr?.user?.username || "SoundCloud+",
+      artist: tr?.user?.username || "Cloud X",
       cover: tr ? artworkUrl(tr.artwork_url, tr.user) : "",
       is_playing: !!state.isPlaying,
       liked: tr ? state.likedIds.has(tr.id) : false,
@@ -961,7 +961,7 @@ function updatePlayerUI() {
     coverEl.classList.remove("loaded");
     phEl.classList.remove("hidden");
     titleEl.textContent = "Не исполняется";
-    artistEl.textContent = "SoundCloud+";
+    artistEl.textContent = "Cloud X";
     likeBtn.disabled = true;
     return;
   }
@@ -2844,12 +2844,9 @@ function buildConnectStateObject(roomKey = null) {
     quality_badge: state.qualityBadge || "",
     track: compactTrackForConnect(tr),
     upcoming: state.queue
-      .slice(Math.max(0, state.currentIndex + 1), Math.max(0, state.currentIndex + 16))
+      .slice(Math.max(0, state.currentIndex + 1), Math.max(0, state.currentIndex + 9))
       .map(compactTrackForConnect)
       .filter(Boolean),
-    saved_singles: (state.savedAlbums || [])
-      .filter((a) => a && Number(a.id) < 0)
-      .slice(0, 25),
   };
 }
 
@@ -2943,7 +2940,9 @@ async function handleIncomingRemoteCmd(cmd) {
     }
   }
 
-  setTimeout(() => broadcastConnectState(true), 60);
+  broadcastConnectState(true);
+  setTimeout(() => broadcastConnectState(true), 220);
+  setTimeout(() => broadcastConnectState(true), 750);
 }
 
 let drainingConnect = false;
@@ -3098,7 +3097,7 @@ function updateConnectModalUI() {
 
   const acctHint = document.getElementById("connect-acct-hint");
   if (state.me?.username && info.acct_room) {
-    acctHint.innerHTML = `Автосинхрон активен для аккаунта <b>@${esc(state.me.username)}</b> — просто откройте <b>Устройства</b> в SoundCloud+ на iPhone.`;
+    acctHint.innerHTML = `Автосинхрон активен для аккаунта <b>@${esc(state.me.username)}</b> — просто откройте <b>Устройства</b> в Cloud X на iPhone.`;
   }
 
   document.getElementById("connect-ip-hint").textContent = ips.length
