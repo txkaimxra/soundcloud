@@ -23,6 +23,7 @@ struct FullPlayerView: View {
     @ObservedObject private var api = SoundCloudAPI.shared
     @ObservedObject private var cache = OfflineCacheManager.shared
     @ObservedObject private var theme = ThemeManager.shared
+    @ObservedObject private var connect = RemoteConnectManager.shared
     @StateObject private var volumeController = SystemVolumeController()
 
     var initialCenterMode: PlayerCenterMode = .artwork
@@ -36,8 +37,7 @@ struct FullPlayerView: View {
     @State private var showSleepTimerDialog: Bool = false
     @State private var showEqualizerSheet: Bool = false
     @State private var showAudioSourceSheet: Bool = false
-    @State private var selectedArtistForSheet: SCUser?
-    @State private var selectedReleaseForSheet: ReleaseDetailTarget?
+    @State private var showConnectSheet: Bool = false
     @State private var shareSheetItem: ShareSheetItem?
 
     init(
@@ -99,10 +99,10 @@ struct FullPlayerView: View {
             let isFullBleed = (centerMode == .artwork && theme.artworkStyle == .fullBleed)
 
             ZStack(alignment: .top) {
-                // Живой насыщенный MeshGradient-фон с плавным кроссфейдом 0.8s
+                // Живой насыщенный MeshGradient-фон на чистом Metal (120Hz без лишнего GPU-блюра)
                 AnimatedMeshPlayerBackground(
                     palette: player.currentPalette,
-                    isPlaying: player.isPlaying
+                    isPlaying: player.isPlaying && dismissDragOffset == 0
                 )
                 .ignoresSafeArea()
 
@@ -176,11 +176,21 @@ struct FullPlayerView: View {
                         .padding(.horizontal, 24)
                         .padding(.top, centerMode == .artwork ? 0 : 10)
 
-                    ElasticVolumeBar(
-                        volumeController: volumeController,
-                        minSpeakerBounce: $minSpeakerBounce,
-                        maxSpeakerBounce: $maxSpeakerBounce
-                    )
+                    Group {
+                        if connect.isControllingRemote {
+                            RemotePCVolumeBar(
+                                connect: connect,
+                                minSpeakerBounce: $minSpeakerBounce,
+                                maxSpeakerBounce: $maxSpeakerBounce
+                            )
+                        } else {
+                            ElasticVolumeBar(
+                                volumeController: volumeController,
+                                minSpeakerBounce: $minSpeakerBounce,
+                                maxSpeakerBounce: $maxSpeakerBounce
+                            )
+                        }
+                    }
                     .padding(.horizontal, 24)
                     .padding(.top, centerMode == .artwork ? 22 : 14)
 
@@ -256,27 +266,10 @@ struct FullPlayerView: View {
                 AudioSourcePickerSheetView(track: track)
             }
         }
-        .sheet(item: $selectedArtistForSheet) { artist in
-            NavigationStack {
-                ArtistProfileView(
-                    artist: artist,
-                    showCloseButton: true,
-                    onClose: { selectedArtistForSheet = nil }
-                )
-            }
-            .preferredColorScheme(.dark)
-            .tint(theme.accentColor)
-        }
-        .sheet(item: $selectedReleaseForSheet) { target in
-            NavigationStack {
-                ReleaseDetailView(
-                    target: target,
-                    showCloseButton: true,
-                    onClose: { selectedReleaseForSheet = nil }
-                )
-            }
-            .preferredColorScheme(theme.themeMode.preferredColorScheme)
-            .tint(theme.accentColor)
+        .sheet(isPresented: $showConnectSheet) {
+            ConnectDevicesSheetView()
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
         }
         .sheet(item: $shareSheetItem) { payload in
             ActivityShareSheet(items: payload.items)
@@ -545,7 +538,7 @@ struct FullPlayerView: View {
                 Button {
                     guard let track else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    selectedReleaseForSheet = .single(track, resolveParentAlbum: true)
+                    AppRouter.shared.navigateFromAnywhere(.release(.single(track, resolveParentAlbum: true)))
                 } label: {
                     Text(track?.displayTitle ?? "Не исполняется")
                         .font(.subheadline.weight(.bold))
@@ -558,7 +551,7 @@ struct FullPlayerView: View {
                 Button {
                     guard let artist = track?.user else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    selectedArtistForSheet = artist
+                    AppRouter.shared.navigateFromAnywhere(.artist(artist))
                 } label: {
                     Text(track?.artistName ?? "SoundCloud")
                         .font(.footnote)
@@ -584,7 +577,7 @@ struct FullPlayerView: View {
                 Button {
                     guard let track else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    selectedReleaseForSheet = .single(track, resolveParentAlbum: true)
+                    AppRouter.shared.navigateFromAnywhere(.release(.single(track, resolveParentAlbum: true)))
                 } label: {
                     MarqueeText(
                         text: track?.displayTitle ?? "Не исполняется",
@@ -600,7 +593,7 @@ struct FullPlayerView: View {
                     Button {
                         guard let artist = track?.user else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        selectedArtistForSheet = artist
+                        AppRouter.shared.navigateFromAnywhere(.artist(artist))
                     } label: {
                         Text(track?.artistName ?? "SoundCloud")
                             .font(.system(size: 18, weight: .regular))
@@ -650,6 +643,9 @@ struct FullPlayerView: View {
                 let willLike = !isLiked
                 Task {
                     try? await api.toggleLike(for: track)
+                    if connect.isControllingRemote {
+                        connect.sendAction("like")
+                    }
                     player.showToast(
                         willLike ? "Добавлено в любимые" : "Удалено из любимых",
                         icon: willLike ? "heart.fill" : "heart.slash"
@@ -701,9 +697,15 @@ struct FullPlayerView: View {
                         Label("Радио по треку", systemImage: "dot.radiowaves.left.and.right")
                     }
 
+                    Button {
+                        AppRouter.shared.navigateFromAnywhere(.release(.single(track, resolveParentAlbum: true)))
+                    } label: {
+                        Label("Перейти к релизу", systemImage: "square.stack")
+                    }
+
                     if let artist = track.user {
                         Button {
-                            selectedArtistForSheet = artist
+                            AppRouter.shared.navigateFromAnywhere(.artist(artist))
                         } label: {
                             Label("Перейти к артисту", systemImage: "person.crop.circle")
                         }
@@ -1224,16 +1226,33 @@ struct FullPlayerView: View {
 
             Spacer()
 
-            VStack(spacing: 3) {
-                AirPlayRoutePicker()
-                    .frame(width: 36, height: 34)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showConnectSheet = true
+            } label: {
+                VStack(spacing: 3) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: connect.isControllingRemote ? "desktopcomputer" : "airplayaudio")
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(connect.isControllingRemote ? Color.green : Color.white.opacity(0.78))
+                            .frame(width: 40, height: 30)
 
-                Text(player.currentOutputRouteName)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.68))
-                    .lineLimit(1)
-                    .frame(maxWidth: 120)
+                        if connect.hasOnlinePC && !connect.isControllingRemote {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 6, height: 6)
+                                .offset(x: -5, y: 4)
+                        }
+                    }
+
+                    Text(connect.isControllingRemote ? (connect.activeDeviceDisplayName ?? "ПК Windows") : player.currentOutputRouteName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(connect.isControllingRemote ? Color.green : Color.white.opacity(0.68))
+                        .lineLimit(1)
+                        .frame(maxWidth: 130)
+                }
             }
+            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
 
             Spacer()
 
@@ -1529,29 +1548,78 @@ private struct LyricsKaraokeContentView: View {
     }
 }
 
-// MARK: - Живой насыщенный MeshGradient + «дыхание» пятен с кроссфейдом 0.8s
+// MARK: - Полоса громкости удалённого ПК (единая физика ElasticBarSlider в FullPlayerView)
+
+private struct RemotePCVolumeBar: View {
+    @ObservedObject var connect: RemoteConnectManager
+    @Binding var minSpeakerBounce: Int
+    @Binding var maxSpeakerBounce: Int
+
+    @State private var isDragging: Bool = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isDragging ? Color.green : Color.green.opacity(0.85))
+                .symbolEffect(.bounce, value: minSpeakerBounce)
+                .scaleEffect(isDragging ? 1.10 : 1.0)
+
+            ElasticBarSlider(
+                value: Binding(
+                    get: { connect.remoteVolume },
+                    set: { newVal in
+                        connect.setRemoteVolume(newVal, live: true)
+                    }
+                ),
+                range: 0...1,
+                fillColor: .white,
+                trackColor: Color.white.opacity(0.24),
+                restHeight: 7,
+                activeHeight: 12,
+                animateValueChanges: !isDragging,
+                onEditingChanged: { dragging in
+                    isDragging = dragging
+                },
+                onCommit: { finalVal in
+                    connect.setRemoteVolume(finalVal, live: false)
+                },
+                onEdgeBounce: { isMax in
+                    if isMax { maxSpeakerBounce += 1 } else { minSpeakerBounce += 1 }
+                }
+            )
+
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isDragging ? Color.white : Color.white.opacity(0.55))
+                .symbolEffect(.bounce, value: maxSpeakerBounce)
+                .scaleEffect(isDragging ? 1.10 : 1.0)
+        }
+    }
+}
+
+// MARK: - Живой насыщенный MeshGradient на чистом Metal (0 лишних .blur(78), стабильные 120Hz)
 
 private struct AnimatedMeshPlayerBackground: View {
     let palette: ExtractedPalette
     let isPlaying: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 16.0, paused: !isPlaying)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            let dx1 = Float(sin(t * 0.24) * 0.14)
-            let dy1 = Float(cos(t * 0.19) * 0.12)
-            let dx2 = Float(cos(t * 0.21) * 0.14)
-            let dy2 = Float(sin(t * 0.17) * 0.12)
-            let breathe = 1.0 + CGFloat(sin(t * 0.35)) * 0.08
+            let dx1 = Float(sin(t * 0.24) * 0.15)
+            let dy1 = Float(cos(t * 0.19) * 0.13)
+            let dx2 = Float(cos(t * 0.21) * 0.15)
+            let dy2 = Float(sin(t * 0.17) * 0.13)
 
             ZStack {
                 MeshGradient(
                     width: 3,
                     height: 3,
                     points: [
-                        SIMD2(0.0, 0.0), SIMD2(0.5 + dx1 * 0.5, 0.0), SIMD2(1.0, 0.0),
-                        SIMD2(0.0, 0.5 + dy1 * 0.5), SIMD2(0.5 + dx2, 0.5 + dy2), SIMD2(1.0, 0.5 - dy1 * 0.5),
-                        SIMD2(0.0, 1.0), SIMD2(0.5 - dx1 * 0.5, 1.0), SIMD2(1.0, 1.0)
+                        SIMD2(0.0, 0.0), SIMD2(0.5 + dx1 * 0.55, 0.0), SIMD2(1.0, 0.0),
+                        SIMD2(0.0, 0.5 + dy1 * 0.55), SIMD2(0.5 + dx2, 0.5 + dy2), SIMD2(1.0, 0.5 - dy1 * 0.55),
+                        SIMD2(0.0, 1.0), SIMD2(0.5 - dx1 * 0.55, 1.0), SIMD2(1.0, 1.0)
                     ],
                     colors: [
                         palette.primary, palette.accent, palette.secondary,
@@ -1560,38 +1628,18 @@ private struct AnimatedMeshPlayerBackground: View {
                     ]
                 )
 
-                GeometryReader { geo in
-                    ZStack {
-                        Circle()
-                            .fill(palette.accent.opacity(0.50))
-                            .frame(width: geo.size.width * 0.94 * breathe, height: geo.size.width * 0.94 * breathe)
-                            .offset(
-                                x: CGFloat(dx1) * geo.size.width * 0.78 - geo.size.width * 0.15,
-                                y: CGFloat(dy1) * geo.size.height * 0.48 - geo.size.height * 0.14
-                            )
-
-                        Circle()
-                            .fill(palette.primary.opacity(0.46))
-                            .frame(width: geo.size.width * 0.88 * (2.0 - breathe), height: geo.size.width * 0.88 * (2.0 - breathe))
-                            .offset(
-                                x: CGFloat(dx2) * geo.size.width * 0.68 + geo.size.width * 0.20,
-                                y: CGFloat(dy2) * geo.size.height * 0.48 + geo.size.height * 0.16
-                            )
-                    }
-                    .blur(radius: 78)
-                }
-
                 LinearGradient(
                     colors: [
-                        Color.black.opacity(0.18),
-                        Color.black.opacity(0.30),
-                        Color.black.opacity(0.44)
+                        Color.black.opacity(0.16),
+                        Color.black.opacity(0.28),
+                        Color.black.opacity(0.42)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             }
-            .animation(.easeInOut(duration: 0.8), value: palette)
+            .drawingGroup(opaque: true)
+            .animation(.easeInOut(duration: 0.75), value: palette)
         }
     }
 }
@@ -1599,13 +1647,17 @@ private struct AnimatedMeshPlayerBackground: View {
 // MARK: - Нативный AirPlay picker (AVRoutePickerView)
 
 struct AirPlayRoutePicker: UIViewRepresentable {
+    var useAdaptiveTint: Bool = false
+
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView(frame: .zero)
-        picker.tintColor = UIColor.white.withAlphaComponent(0.78)
-        picker.activeTintColor = UIColor.white
+        picker.tintColor = useAdaptiveTint ? UIColor.label : UIColor.white.withAlphaComponent(0.78)
+        picker.activeTintColor = useAdaptiveTint ? UIColor.systemBlue : UIColor.white
         picker.prioritizesVideoDevices = false
         return picker
     }
 
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.tintColor = useAdaptiveTint ? UIColor.label : UIColor.white.withAlphaComponent(0.78)
+    }
 }

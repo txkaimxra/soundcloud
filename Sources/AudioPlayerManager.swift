@@ -377,6 +377,9 @@ final class AudioPlayerManager: ObservableObject {
             UserDefaults.standard.set(speedPreset.rawValue, forKey: Keys.speed)
             applySpeedAndPitchSettings()
             updateNowPlayingInfo()
+            if !isApplyingRemoteMirror && RemoteConnectManager.shared.isControllingRemote {
+                RemoteConnectManager.shared.sendAction("speed", value: speedPreset.rawValue, boolValue: pitchShiftsWithSpeed)
+            }
         }
     }
 
@@ -384,6 +387,9 @@ final class AudioPlayerManager: ObservableObject {
         didSet {
             UserDefaults.standard.set(pitchShiftsWithSpeed, forKey: Keys.pitchShiftsWithSpeed)
             applySpeedAndPitchSettings()
+            if !isApplyingRemoteMirror && RemoteConnectManager.shared.isControllingRemote {
+                RemoteConnectManager.shared.sendAction("speed", value: speedPreset.rawValue, boolValue: pitchShiftsWithSpeed)
+            }
         }
     }
 
@@ -495,6 +501,7 @@ final class AudioPlayerManager: ObservableObject {
     // Блокировка отскока перемотки (Snap-Back Lock)
     private var pendingSeekTime: Double? = nil
     private var seekLockUntil: Date = .distantPast
+    private var isApplyingRemoteMirror: Bool = false
 
     // Устойчивость AVAudioEngine и восстановление сессии
     private var wasPlayingBeforeInterruption: Bool = false
@@ -775,13 +782,16 @@ final class AudioPlayerManager: ObservableObject {
 
     var combinedQualityBadge: String {
         var parts: [String] = []
+        if RemoteConnectManager.shared.isControllingRemote {
+            parts.append("ПК")
+        }
         if !activeStreamBadge.isEmpty {
             parts.append(activeStreamBadge)
         }
         if let speedBadge = speedPreset.playerBadge {
             parts.append(speedBadge)
         }
-        if !isUsingYouTubeEmbed && (isEQEnabled || preampGainDB > 0.1) {
+        if !RemoteConnectManager.shared.isControllingRemote && !isUsingYouTubeEmbed && (isEQEnabled || preampGainDB > 0.1) {
             parts.append("EQ")
         }
         return parts.joined(separator: " • ")
@@ -825,6 +835,12 @@ final class AudioPlayerManager: ObservableObject {
         }
 
         consecutiveSkippedTracks = 0
+
+        if RemoteConnectManager.shared.isControllingRemote {
+            prepareOptimisticRemoteTrack(track)
+            RemoteConnectManager.shared.sendPlayTracks(track, queue: queue, startPosition: 0, autoPlay: true)
+            return
+        }
         startLoadingCurrentTrack()
     }
 
@@ -837,6 +853,12 @@ final class AudioPlayerManager: ObservableObject {
         queue = shuffled
         currentIndex = 0
         consecutiveSkippedTracks = 0
+
+        if RemoteConnectManager.shared.isControllingRemote, let first = shuffled.first {
+            prepareOptimisticRemoteTrack(first)
+            RemoteConnectManager.shared.sendPlayTracks(first, queue: shuffled, startPosition: 0, autoPlay: true)
+            return
+        }
         startLoadingCurrentTrack()
     }
 
@@ -910,6 +932,12 @@ final class AudioPlayerManager: ObservableObject {
 
     func resume() {
         guard currentTrack != nil else { return }
+        if RemoteConnectManager.shared.isControllingRemote {
+            isPlaying = true
+            RemoteConnectManager.shared.sendAction("play")
+            updateNowPlayingInfo()
+            return
+        }
         cancelSleepFadeAndRestoreVolume()
         try? AVAudioSession.sharedInstance().setActive(true)
         applySpeedAndPitchSettings()
@@ -952,6 +980,12 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func pause() {
+        if RemoteConnectManager.shared.isControllingRemote {
+            isPlaying = false
+            RemoteConnectManager.shared.sendAction("pause")
+            updateNowPlayingInfo()
+            return
+        }
         if isUsingYouTubeEmbed {
             YouTubeEmbedPlayer.shared.pause()
         } else if isUsingDSPEngine {
@@ -966,6 +1000,12 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func playNextTrack(autoTriggered: Bool = false) {
+        if RemoteConnectManager.shared.isControllingRemote {
+            if !autoTriggered {
+                RemoteConnectManager.shared.sendAction("next")
+            }
+            return
+        }
         guard !queue.isEmpty else { return }
         cancelCrossfade()
 
@@ -1013,6 +1053,10 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func playPreviousTrack() {
+        if RemoteConnectManager.shared.isControllingRemote {
+            RemoteConnectManager.shared.sendAction("prev")
+            return
+        }
         guard !queue.isEmpty else { return }
         cancelCrossfade()
         if currentTime > 3.5 {
@@ -1032,6 +1076,13 @@ final class AudioPlayerManager: ObservableObject {
 
     func jumpToQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
+        if RemoteConnectManager.shared.isControllingRemote {
+            let targetTrack = queue[index]
+            currentIndex = index
+            prepareOptimisticRemoteTrack(targetTrack)
+            RemoteConnectManager.shared.sendPlayTracks(targetTrack, queue: queue, startPosition: 0, autoPlay: true)
+            return
+        }
         cancelCrossfade()
         currentIndex = index
         consecutiveSkippedTracks = 0
@@ -1111,6 +1162,12 @@ final class AudioPlayerManager: ObservableObject {
         seekLockUntil = Date().addingTimeInterval(0.9)
         currentTime = clamped
 
+        if RemoteConnectManager.shared.isControllingRemote {
+            RemoteConnectManager.shared.sendAction("seek", value: clamped)
+            updateNowPlayingInfo()
+            return
+        }
+
         // Если трек ещё не подгружен после холодного восстановления — запоминаем позицию
         if !hasLoadedCurrentTrackStream {
             restoredSeekOffset = clamped
@@ -1142,6 +1199,11 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func toggleShuffle() {
+        if RemoteConnectManager.shared.isControllingRemote {
+            isShuffleEnabled.toggle()
+            RemoteConnectManager.shared.sendAction("shuffle", boolValue: isShuffleEnabled)
+            return
+        }
         guard !queue.isEmpty, let active = currentTrack else {
             isShuffleEnabled.toggle()
             return
@@ -1161,6 +1223,130 @@ final class AudioPlayerManager: ObservableObject {
 
     func cycleRepeatMode() {
         repeatMode = repeatMode.next
+        if RemoteConnectManager.shared.isControllingRemote {
+            RemoteConnectManager.shared.sendAction("repeat", stringValue: repeatMode.rawValue)
+        }
+    }
+
+    // MARK: - Синхронизация SoundCloud+ Connect (зеркалирование ПК и бесшовный Handoff)
+
+    private func prepareOptimisticRemoteTrack(_ track: SCTrack) {
+        let prevID = currentTrack?.id
+        currentTrack = track
+        playbackError = nil
+        isBuffering = false
+        isPlaying = true
+        currentTime = 0
+        pendingSeekTime = 0
+        seekLockUntil = Date().addingTimeInterval(1.1)
+        let dur = max(1, track.realTrackDurationSeconds > 0 ? track.realTrackDurationSeconds : track.durationSeconds)
+        duration = dur
+        if prevID != track.id {
+            loadArtworkAndPalette(for: track)
+        }
+        updateNowPlayingInfo()
+    }
+
+    func pauseLocalAudioForRemoteControl() {
+        loadTrackTask?.cancel()
+        backgroundCacheTask?.cancel()
+        cancelCrossfade()
+        resourceLoaderDelegate.cancelAll()
+        stopAllPlaybackEngines()
+        hasLoadedCurrentTrackStream = false
+    }
+
+    func applyMirroredRemoteState(_ dev: RemotePCDevice) {
+        isApplyingRemoteMirror = true
+        defer { isApplyingRemoteMirror = false }
+
+        let prevID = currentTrack?.id
+        if let remoteTrack = dev.currentTrack {
+            currentTrack = remoteTrack
+            let rebuiltQueue = [remoteTrack] + dev.upcomingTracks
+            queue = rebuiltQueue
+            originalUnshuffledQueue = rebuiltQueue
+            currentIndex = 0
+            if prevID != remoteTrack.id {
+                pendingSeekTime = nil
+                seekLockUntil = .distantPast
+                loadArtworkAndPalette(for: remoteTrack)
+            }
+        }
+
+        isBuffering = false
+        isPlaying = dev.isPlaying
+        activeStreamBadge = dev.qualityBadge
+        isShuffleEnabled = dev.shuffle
+        if let rep = RepeatMode(rawValue: dev.repeatMode) {
+            repeatMode = rep
+        }
+        if abs(dev.speed - 0.8) < 0.06 {
+            speedPreset = .slowed
+        } else if abs(dev.speed - 1.25) < 0.08 {
+            speedPreset = .nightcore
+        } else {
+            speedPreset = .normal
+        }
+        if pitchShiftsWithSpeed != dev.pitchShift {
+            pitchShiftsWithSpeed = dev.pitchShift
+        }
+
+        if dev.duration > 0 {
+            duration = dev.duration
+        }
+        if !isScrubbing {
+            if let pending = pendingSeekTime, Date() < seekLockUntil {
+                if abs(dev.position - pending) <= 1.2 {
+                    pendingSeekTime = nil
+                    seekLockUntil = .distantPast
+                    currentTime = dev.position
+                }
+            } else {
+                pendingSeekTime = nil
+                currentTime = dev.position
+            }
+        }
+        updateNowPlayingInfo()
+    }
+
+    func tickMirroredRemoteTime(_ pos: Double, duration dur: Double) {
+        guard !isScrubbing else { return }
+        if let pending = pendingSeekTime, Date() < seekLockUntil {
+            currentTime = pending
+            return
+        }
+        if dur > 0 { duration = dur }
+        currentTime = min(max(0, pos), max(1, duration))
+    }
+
+    func handoffFromRemote(track: SCTrack, upcoming: [SCTrack], position: Double, shouldPlay: Bool) {
+        let fullQueue = [track] + upcoming
+        originalUnshuffledQueue = fullQueue
+        queue = fullQueue
+        currentIndex = 0
+        consecutiveSkippedTracks = 0
+        if shouldPlay {
+            startLoadingCurrentTrack(initialSeekSeconds: position)
+        } else {
+            pauseLocalAudioForRemoteControl()
+            currentTrack = track
+            duration = max(1, track.realTrackDurationSeconds > 0 ? track.realTrackDurationSeconds : track.durationSeconds)
+            currentTime = position
+            restoredSeekOffset = position
+            hasLoadedCurrentTrackStream = false
+            isPlaying = false
+            loadArtworkAndPalette(for: track)
+            updateNowPlayingInfo()
+            savePlaybackState()
+        }
+    }
+
+    func refreshAfterRemoteDisconnect() {
+        isPlaying = false
+        hasLoadedCurrentTrackStream = false
+        restoredSeekOffset = currentTime
+        updateNowPlayingInfo()
     }
 
     func cycleSpeedPreset() {

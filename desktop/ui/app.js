@@ -129,7 +129,7 @@ function setScrubberVisual(frac, curSec, durSec) {
 }
 
 function startYouTubeTicker() {
-  if (ytTicker) clearInterval(ytTicker);
+    if (ytTicker) clearInterval(ytTicker);
   ytTicker = setInterval(() => {
     if (state.playbackMode !== "youtube" || isScrubbing || !ytPlayer) return;
     const cur = typeof ytPlayer.getCurrentTime === "function" ? ytPlayer.getCurrentTime() : 0;
@@ -138,6 +138,7 @@ function startYouTubeTicker() {
     setScrubberVisual(frac, cur, dur);
     syncActiveLyric(cur);
     broadcastMiniState(frac);
+    maybeTickConnectBroadcast();
   }, 250);
 }
 
@@ -461,7 +462,7 @@ function stopCurrentAudioImmediately() {
   updatePlayIcon();
 }
 
-async function playTrack(track, queue = null) {
+async function playTrack(track, queue = null, opts = {}) {
   if (!track) return;
   const seq = ++playSeq;
 
@@ -482,15 +483,18 @@ async function playTrack(track, queue = null) {
     state.currentIndex = state.queue.findIndex((t) => t.id === track.id);
   }
 
+  const startPos = Number(opts.startPosition) > 0.4 ? Number(opts.startPosition) : 0;
+  const durGuess = trackDurSec(track);
   state.currentTrack = track;
   state.lyrics = null;
   state.activeLyricIdx = -1;
-  setScrubberVisual(0, 0, trackDurSec(track));
+  setScrubberVisual(durGuess > 0 ? startPos / durGuess : 0, startPos, durGuess);
   updatePlayerUI();
   highlightPlayingRow();
   renderNowPlayingLyrics();
   if (state.rightPanel === "lyrics" || state.rightPanel === "queue") renderRightPanel();
-  broadcastMiniState(0);
+  broadcastMiniState(durGuess > 0 ? startPos / durGuess : 0);
+  broadcastConnectState(true);
 
   loadLyricsForTrack(track, seq);
 
@@ -505,7 +509,7 @@ async function playTrack(track, queue = null) {
   if (seq !== playSeq) return;
 
   if (resolved && resolved.url) {
-    await playResolvedSoundCloud(resolved, track, seq);
+    await playResolvedSoundCloud(resolved, track, seq, opts);
     return;
   }
 
@@ -516,14 +520,14 @@ async function playTrack(track, queue = null) {
     const ytCand = (sources || []).find((s) => s.kind === "youtube" && s.video_id);
     if (ytCand) {
       showToast("Воспроизведение через YT Official");
-      await playYouTubeCandidate(ytCand, track, seq);
+      await playYouTubeCandidate(ytCand, track, seq, opts);
       return;
     }
     const scCand = (sources || []).find((s) => s.kind === "soundcloud" && s.track_json);
     if (scCand) {
       const res2 = await invoke("sc_resolve_stream", { track: scCand.track_json });
       if (seq !== playSeq) return;
-      await playResolvedSoundCloud(res2, track, seq);
+      await playResolvedSoundCloud(res2, track, seq, opts);
       return;
     }
     showToast("Трек недоступен (DRM / нет альтернатив)");
@@ -532,7 +536,7 @@ async function playTrack(track, queue = null) {
   }
 }
 
-async function playResolvedSoundCloud(res, track, seq = playSeq) {
+async function playResolvedSoundCloud(res, track, seq = playSeq, opts = {}) {
   if (seq !== playSeq) return;
   stopYouTubeIfActive();
   state.playbackMode = "audio";
@@ -540,6 +544,9 @@ async function playResolvedSoundCloud(res, track, seq = playSeq) {
   const badgeEl = document.getElementById("quality-badge");
   badgeEl.textContent = state.qualityBadge;
   badgeEl.classList.toggle("hidden", !state.qualityBadge);
+
+  const startPos = Number(opts.startPosition) > 0.4 ? Number(opts.startPosition) : 0;
+  const shouldPlay = opts.autoPlay !== false;
 
   if (hls) {
     try {
@@ -550,25 +557,42 @@ async function playResolvedSoundCloud(res, track, seq = playSeq) {
   }
 
   if (res.is_hls && window.Hls && window.Hls.isSupported()) {
-    const localHls = new window.Hls({ enableWorker: true });
+    const localHls = new window.Hls({
+      enableWorker: true,
+      startPosition: startPos > 0 ? startPos : -1,
+    });
     hls = localHls;
     localHls.loadSource(res.url);
     localHls.attachMedia(audio);
     localHls.on(window.Hls.Events.MANIFEST_PARSED, () => {
       if (seq !== playSeq) return;
       applyAudioSettings();
-      audio.play().catch(() => {});
+      if (startPos > 0) {
+        try { audio.currentTime = startPos; } catch {}
+      }
+      if (shouldPlay) audio.play().catch(() => {});
+      broadcastConnectState(true);
     });
   } else {
     audio.src = res.url;
     applyAudioSettings();
-    audio.play().catch(() => {});
+    if (startPos > 0) {
+      const onMeta = () => {
+        audio.removeEventListener("loadedmetadata", onMeta);
+        if (seq === playSeq) {
+          try { audio.currentTime = startPos; } catch {}
+        }
+      };
+      audio.addEventListener("loadedmetadata", onMeta);
+    }
+    if (shouldPlay) audio.play().catch(() => {});
+    broadcastConnectState(true);
   }
 
   updateMediaSession(track);
 }
 
-async function playYouTubeCandidate(cand, track, seq = playSeq) {
+async function playYouTubeCandidate(cand, track, seq = playSeq, opts = {}) {
   if (seq !== playSeq) return;
   try { audio.pause(); } catch {}
   if (hls) {
@@ -581,18 +605,33 @@ async function playYouTubeCandidate(cand, track, seq = playSeq) {
   badgeEl.textContent = "YT Official";
   badgeEl.classList.remove("hidden");
 
+  const startPos = Number(opts.startPosition) > 0.4 ? Number(opts.startPosition) : 0;
+  const shouldPlay = opts.autoPlay !== false;
+
   const player = await ensureYouTubePlayer();
   if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
   player.setVolume(Math.round((state.config?.volume ?? 0.85) * 100));
-  player.loadVideoById(cand.video_id);
+  if (startPos > 0) {
+    player.loadVideoById({ videoId: cand.video_id, startSeconds: startPos });
+  } else {
+    player.loadVideoById(cand.video_id);
+  }
+  if (!shouldPlay) {
+    setTimeout(() => {
+      if (seq === playSeq && state.playbackMode === "youtube") {
+        try { player.pauseVideo(); } catch {}
+      }
+    }, 350);
+  }
   if (typeof player.setPlaybackRate === "function") {
     try { player.setPlaybackRate(state.config?.speed || 1.0); } catch {}
   }
-  state.isPlaying = true;
+  state.isPlaying = shouldPlay;
   updatePlayIcon();
   startYouTubeTicker();
   updateMediaSession(track);
   broadcastMiniState(0);
+  broadcastConnectState(true);
 }
 
 async function openAudioSourcePicker(track) {
@@ -740,6 +779,7 @@ function updatePlayIcon() {
   document.getElementById("np-icon-pause")?.classList.toggle("hidden", !playing);
   document.getElementById("np-cover-wrap").classList.toggle("paused", !playing);
   broadcastMiniState();
+  broadcastConnectState(true);
 }
 
 function highlightPlayingRow() {
@@ -1401,14 +1441,27 @@ function bindElasticSlider(el, onInput, onCommit) {
 }
 
 let isScrubbing = false;
+function seekToSeconds(sec) {
+  const target = Math.max(0, Number(sec) || 0);
+  if (state.playbackMode === "youtube" && ytPlayer && typeof ytPlayer.seekTo === "function") {
+    ytPlayer.seekTo(target, true);
+    broadcastConnectState(true);
+    return;
+  }
+  audio.currentTime = target;
+  broadcastConnectState(true);
+}
+
 function seekToFraction(frac) {
   if (state.playbackMode === "youtube" && ytPlayer && typeof ytPlayer.seekTo === "function") {
     const dur = ytPlayer.getDuration() || trackDurSec(state.currentTrack);
     if (dur > 0) ytPlayer.seekTo(dur * frac, true);
+    broadcastConnectState(true);
     return;
   }
   const dur = Number.isFinite(audio.duration) ? audio.duration : trackDurSec(state.currentTrack);
   if (dur > 0) audio.currentTime = dur * frac;
+  broadcastConnectState(true);
 }
 
 const handleScrubInput = (frac) => {
@@ -1438,6 +1491,7 @@ function setAppVolume(frac, persist = false) {
     invoke("save_config", { cfg: state.config }).catch(() => {});
   }
   broadcastMiniState();
+  broadcastConnectState(persist);
 }
 
 bindElasticSlider(
@@ -1459,6 +1513,7 @@ audio.addEventListener("timeupdate", () => {
     lastMiniTick = now;
     broadcastMiniState(frac);
   }
+  maybeTickConnectBroadcast();
 });
 audio.addEventListener("play", updatePlayIcon);
 audio.addEventListener("pause", updatePlayIcon);
@@ -1766,6 +1821,7 @@ async function init() {
       applyTheme();
       document.getElementById("modal-settings").classList.remove("open");
       showToast("Настройки сохранены");
+      refreshConnectSubsystem();
       bootstrapData();
     } catch (err) {
       showToast(String(err));
@@ -1835,14 +1891,485 @@ async function init() {
       document.getElementById("modal-settings").classList.remove("open");
       document.getElementById("modal-eq").classList.remove("open");
       document.getElementById("modal-sources").classList.remove("open");
+      document.getElementById("modal-connect").classList.remove("open");
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
       e.preventDefault();
       document.getElementById("sidebar-search-input").focus();
     }
   });
 
+  setupConnectUI();
   navigate({ type: "home" });
-  bootstrapData();
+  await bootstrapData();
+  initConnectSubsystem();
+}
+
+// ============================================================================
+// SoundCloud+ Connect (Spotify Connect sync: Wi-Fi LAN <3ms + Cloud WSS MQTT)
+// ============================================================================
+
+const CONNECT_BROKERS = [
+  "wss://broker.emqx.io:8084/mqtt",
+  "wss://broker-cn.emqx.io:8084/mqtt",
+];
+
+const connectRuntime = {
+  info: null,
+  ws: null,
+  brokerIdx: 0,
+  cloudConnected: false,
+  pingTimer: null,
+  reconnectTimer: null,
+  lastBroadcastAt: 0,
+  lastPhoneName: "",
+  lastPhoneSeenAt: 0,
+};
+
+const utf8Enc = new TextEncoder();
+const utf8Dec = new TextDecoder();
+
+function mqttVarLen(n) {
+  const out = [];
+  let x = n;
+  do {
+    let b = x % 128;
+    x = Math.floor(x / 128);
+    if (x > 0) b |= 0x80;
+    out.push(b);
+  } while (x > 0);
+  return out;
+}
+
+function mqttStrBytes(str) {
+  const b = utf8Enc.encode(str);
+  const len = Math.min(65535, b.length);
+  const out = new Uint8Array(2 + len);
+  out[0] = (len >> 8) & 0xff;
+  out[1] = len & 0xff;
+  out.set(b.subarray(0, len), 2);
+  return out;
+}
+
+function concatBytes(...arrays) {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const res = new Uint8Array(total);
+  let off = 0;
+  for (const a of arrays) {
+    res.set(a, off);
+    off += a.length;
+  }
+  return res;
+}
+
+function mqttBuildConnect(clientId, willTopic, willJson) {
+  const proto = mqttStrBytes("MQTT");
+  const hasWill = Boolean(willTopic && willJson);
+  // 0x26 = CleanSession(0x02) | WillFlag(0x04) | WillRetain(0x20)
+  const flags = hasWill ? 0x26 : 0x02;
+  const vh = concatBytes(proto, new Uint8Array([4, flags, 0, 25]));
+  let pl = mqttStrBytes(clientId);
+  if (hasWill) {
+    pl = concatBytes(pl, mqttStrBytes(willTopic), mqttStrBytes(willJson));
+  }
+  const rem = concatBytes(vh, pl);
+  return concatBytes(new Uint8Array([0x10, ...mqttVarLen(rem.length)]), rem);
+}
+
+function mqttBuildSubscribe(pktId, topics) {
+  const parts = [new Uint8Array([(pktId >> 8) & 0xff, pktId & 0xff])];
+  for (const t of topics) {
+    parts.push(mqttStrBytes(t), new Uint8Array([0x00]));
+  }
+  const rem = concatBytes(...parts);
+  return concatBytes(new Uint8Array([0x82, ...mqttVarLen(rem.length)]), rem);
+}
+
+function mqttBuildPublish(topic, jsonStr, retain = false) {
+  const tBytes = mqttStrBytes(topic);
+  const pBytes = utf8Enc.encode(jsonStr);
+  const rem = concatBytes(tBytes, pBytes);
+  return concatBytes(new Uint8Array([retain ? 0x31 : 0x30, ...mqttVarLen(rem.length)]), rem);
+}
+
+function mqttParseFrame(buf) {
+  const bytes = new Uint8Array(buf);
+  let off = 0;
+  let isConnAck = false;
+  const publishes = [];
+
+  while (off < bytes.length) {
+    const hdr = bytes[off++];
+    const type = hdr >> 4;
+    const qos = (hdr >> 1) & 0x03;
+    let mult = 1;
+    let remLen = 0;
+    let ok = false;
+    while (off < bytes.length) {
+      const eb = bytes[off++];
+      remLen += (eb & 127) * mult;
+      if ((eb & 128) === 0) {
+        ok = true;
+        break;
+      }
+      mult *= 128;
+    }
+    if (!ok || off + remLen > bytes.length) break;
+    const start = off;
+    const end = off + remLen;
+    off = end;
+
+    if (type === 2) {
+      isConnAck = true;
+    } else if (type === 3 && start + 2 <= end) {
+      const tLen = (bytes[start] << 8) | bytes[start + 1];
+      let cur = start + 2 + tLen;
+      if (cur <= end) {
+        const topic = utf8Dec.decode(bytes.subarray(start + 2, cur));
+        if (qos > 0) cur += 2;
+        if (cur <= end) {
+          const text = utf8Dec.decode(bytes.subarray(cur, end));
+          publishes.push({ topic, text });
+        }
+      }
+    }
+  }
+  return { isConnAck, publishes };
+}
+
+function compactTrackForConnect(tr) {
+  if (!tr) return null;
+  return {
+    id: tr.id,
+    title: tr.title || "",
+    duration: tr.duration || 0,
+    full_duration: tr.full_duration || tr.duration || 0,
+    artwork_url: tr.artwork_url || null,
+    permalink_url: tr.permalink_url || null,
+    waveform_url: tr.waveform_url || null,
+    genre: tr.genre || null,
+    release_date: tr.release_date || null,
+    created_at: tr.created_at || null,
+    streamable: tr.streamable ?? true,
+    policy: tr.policy || null,
+    track_authorization: tr.track_authorization || null,
+    user: tr.user
+      ? {
+          id: tr.user.id,
+          username: tr.user.username || "",
+          full_name: tr.user.full_name || null,
+          avatar_url: tr.user.avatar_url || null,
+          permalink_url: tr.user.permalink_url || null,
+          followers_count: tr.user.followers_count || null,
+          track_count: tr.user.track_count || null,
+        }
+      : null,
+  };
+}
+
+function buildConnectStateObject(roomKey = null) {
+  const tr = state.currentTrack;
+  let curSec = 0;
+  let durSec = tr ? trackDurSec(tr) : 0;
+  if (state.playbackMode === "youtube" && ytPlayer && typeof ytPlayer.getCurrentTime === "function") {
+    curSec = ytPlayer.getCurrentTime() || 0;
+    durSec = ytPlayer.getDuration() || durSec;
+  } else {
+    curSec = audio.currentTime || 0;
+    if (Number.isFinite(audio.duration) && audio.duration > 0) durSec = audio.duration;
+  }
+
+  return {
+    type: "state",
+    room: roomKey || connectRuntime.info?.acct_room || connectRuntime.info?.pin_room || "",
+    ts: Date.now(),
+    device_name: connectRuntime.info?.device_name || "ПК Windows",
+    online: true,
+    lan_ips: connectRuntime.info?.lan_ips || [],
+    lan_port: connectRuntime.info?.ws_port || 43821,
+    is_playing: !!state.isPlaying,
+    position: Math.max(0, curSec),
+    duration: Math.max(0, durSec),
+    volume: Math.max(0, Math.min(1, state.config?.volume ?? audio.volume ?? 0.85)),
+    speed: state.config?.speed || 1.0,
+    pitch_shift: state.config?.pitch_shift !== false,
+    shuffle: !!state.shuffle,
+    repeat: state.repeat || "off",
+    liked: tr ? state.likedIds.has(tr.id) : false,
+    quality_badge: state.qualityBadge || "",
+    track: compactTrackForConnect(tr),
+    upcoming: state.queue
+      .slice(Math.max(0, state.currentIndex + 1), Math.max(0, state.currentIndex + 16))
+      .map(compactTrackForConnect)
+      .filter(Boolean),
+  };
+}
+
+function maybeTickConnectBroadcast() {
+  const now = performance.now();
+  if (now - connectRuntime.lastBroadcastAt >= 1200) {
+    broadcastConnectState(false);
+  }
+}
+
+function broadcastConnectState(force = false) {
+  if (!connectRuntime.info) return;
+  const now = performance.now();
+  if (!force && now - connectRuntime.lastBroadcastAt < 250) return;
+  connectRuntime.lastBroadcastAt = now;
+
+  const baseJson = JSON.stringify(buildConnectStateObject());
+  invoke("connect_broadcast_state", { stateJson: baseJson }).catch(() => {});
+
+  if (connectRuntime.cloudConnected && connectRuntime.ws?.readyState === WebSocket.OPEN) {
+    for (const room of connectRuntime.info.rooms || []) {
+      const pktJson = JSON.stringify(buildConnectStateObject(room));
+      try {
+        connectRuntime.ws.send(mqttBuildPublish(`scplus/v1/${room}/state`, pktJson, true));
+      } catch {}
+    }
+  }
+}
+
+async function handleIncomingRemoteCmd(cmd) {
+  if (!cmd || typeof cmd !== "object") return;
+  if (cmd.phone_name) {
+    connectRuntime.lastPhoneName = cmd.phone_name;
+    connectRuntime.lastPhoneSeenAt = Date.now();
+    updateConnectModalUI();
+  }
+
+  const act = cmd.action;
+  if (act === "ping") {
+    broadcastConnectState(true);
+    return;
+  }
+  if (act === "toggle") {
+    togglePlayPause();
+  } else if (act === "play") {
+    if (!state.isPlaying) togglePlayPause();
+  } else if (act === "pause") {
+    if (state.isPlaying) togglePlayPause();
+  } else if (act === "next") {
+    playNext();
+  } else if (act === "prev") {
+    playPrev();
+  } else if (act === "seek" && Number.isFinite(cmd.value)) {
+    seekToSeconds(cmd.value);
+  } else if (act === "volume" && Number.isFinite(cmd.value)) {
+    setAppVolume(cmd.value, true);
+  } else if (act === "speed" && Number.isFinite(cmd.value)) {
+    state.config.speed = Number(cmd.value);
+    if (typeof cmd.bool_value === "boolean") {
+      state.config.pitch_shift = cmd.bool_value;
+    }
+    applyAudioSettings();
+    invoke("save_config", { cfg: state.config }).catch(() => {});
+  } else if (act === "shuffle") {
+    state.shuffle = typeof cmd.bool_value === "boolean" ? cmd.bool_value : !state.shuffle;
+    document.getElementById("btn-shuffle").classList.toggle("active", state.shuffle);
+  } else if (act === "repeat") {
+    state.repeat = cmd.str_value || (state.repeat === "off" ? "all" : state.repeat === "all" ? "one" : "off");
+    document.getElementById("btn-repeat").classList.toggle("active", state.repeat !== "off");
+  } else if (act === "like") {
+    document.getElementById("btn-like")?.click();
+  } else if (act === "play_tracks" && cmd.track) {
+    const q = Array.isArray(cmd.queue) && cmd.queue.length ? cmd.queue : [cmd.track];
+    await playTrack(cmd.track, q, {
+      startPosition: Number(cmd.start_position) || 0,
+      autoPlay: cmd.auto_play !== false,
+    });
+  }
+
+  setTimeout(() => broadcastConnectState(true), 60);
+}
+
+let drainingConnect = false;
+async function drainConnectCommands() {
+  if (drainingConnect) return;
+  drainingConnect = true;
+  try {
+    const cmds = await invoke("connect_poll_cmds");
+    for (const c of cmds || []) {
+      await handleIncomingRemoteCmd(c);
+    }
+  } catch {} finally {
+    drainingConnect = false;
+  }
+}
+window.__drainConnectCmds = drainConnectCommands;
+
+function connectCloudRelay() {
+  clearTimeout(connectRuntime.reconnectTimer);
+  clearInterval(connectRuntime.pingTimer);
+  if (connectRuntime.ws) {
+    try { connectRuntime.ws.onclose = null; connectRuntime.ws.close(); } catch {}
+    connectRuntime.ws = null;
+  }
+  connectRuntime.cloudConnected = false;
+  updateConnectModalUI();
+
+  const rooms = connectRuntime.info?.rooms || [];
+  if (!rooms.length) return;
+
+  const url = CONNECT_BROKERS[connectRuntime.brokerIdx % CONNECT_BROKERS.length];
+  let ws;
+  try {
+    ws = new WebSocket(url, "mqtt");
+    ws.binaryType = "arraybuffer";
+  } catch {
+    scheduleCloudReconnect();
+    return;
+  }
+  connectRuntime.ws = ws;
+
+  ws.onopen = () => {
+    const cid = "scplus_pc_" + Math.random().toString(36).slice(2, 10);
+    const primaryRoom = rooms[0];
+    const willJson = JSON.stringify({ type: "offline", room: primaryRoom, online: false });
+    ws.send(mqttBuildConnect(cid, `scplus/v1/${primaryRoom}/state`, willJson));
+  };
+
+  ws.onmessage = (ev) => {
+    if (!(ev.data instanceof ArrayBuffer)) return;
+    const parsed = mqttParseFrame(ev.data);
+    if (parsed.isConnAck) {
+      connectRuntime.cloudConnected = true;
+      updateConnectModalUI();
+      const cmdTopics = rooms.map((r) => `scplus/v1/${r}/cmd`);
+      ws.send(mqttBuildSubscribe(1, cmdTopics));
+      broadcastConnectState(true);
+
+      clearInterval(connectRuntime.pingTimer);
+      connectRuntime.pingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(new Uint8Array([0xc0, 0x00]));
+        }
+      }, 20000);
+    }
+    for (const pub of parsed.publishes) {
+      try {
+        const cmd = JSON.parse(pub.text);
+        handleIncomingRemoteCmd(cmd);
+      } catch {}
+    }
+  };
+
+  ws.onerror = () => {};
+  ws.onclose = () => {
+    connectRuntime.cloudConnected = false;
+    clearInterval(connectRuntime.pingTimer);
+    updateConnectModalUI();
+    connectRuntime.brokerIdx = (connectRuntime.brokerIdx + 1) % CONNECT_BROKERS.length;
+    scheduleCloudReconnect();
+  };
+}
+
+function scheduleCloudReconnect() {
+  clearTimeout(connectRuntime.reconnectTimer);
+  connectRuntime.reconnectTimer = setTimeout(connectCloudRelay, 2500);
+}
+
+async function initConnectSubsystem() {
+  try {
+    connectRuntime.info = await invoke("connect_get_info");
+    updateConnectModalUI();
+    connectCloudRelay();
+    broadcastConnectState(true);
+    setInterval(async () => {
+      drainConnectCommands();
+      if (document.getElementById("modal-connect").classList.contains("open")) {
+        try {
+          connectRuntime.info = await invoke("connect_get_info");
+          updateConnectModalUI();
+        } catch {}
+      }
+    }, 650);
+  } catch {}
+}
+
+async function refreshConnectSubsystem() {
+  try {
+    connectRuntime.info = await invoke("connect_get_info");
+    updateConnectModalUI();
+    connectCloudRelay();
+    broadcastConnectState(true);
+  } catch {}
+}
+
+function formatPairCode(raw) {
+  const d = String(raw || "").replace(/\D/g, "");
+  return d.length === 6 ? `${d.slice(0, 3)} ${d.slice(3)}` : (raw || "------");
+}
+
+function updateConnectModalUI() {
+  const info = connectRuntime.info;
+  const btn = document.getElementById("btn-connect");
+  const dot = document.getElementById("connect-dot");
+  const phoneRecent = connectRuntime.lastPhoneName && (Date.now() - connectRuntime.lastPhoneSeenAt < 180000);
+  const hasLanClient = (info?.lan_clients || 0) > 0;
+  const activePhone = hasLanClient || phoneRecent;
+
+  btn?.classList.toggle("connected", activePhone);
+  dot?.classList.toggle("hidden", !(connectRuntime.cloudConnected || hasLanClient));
+
+  if (!info) return;
+  document.getElementById("connect-pc-name").textContent = info.device_name || "ПК Windows";
+  document.getElementById("connect-pair-code").textContent = formatPairCode(info.connect_code);
+
+  const phoneStatus = document.getElementById("connect-phone-status");
+  if (activePhone) {
+    phoneStatus.textContent = `Подключено: ${connectRuntime.lastPhoneName || "iPhone"} (${hasLanClient ? "Локальная Wi-Fi" : "Интернет"})`;
+    phoneStatus.style.color = "#30D158";
+  } else {
+    phoneStatus.textContent = "Готов к управлению с iPhone (по Wi-Fi и через мобильный интернет)";
+    phoneStatus.style.color = "";
+  }
+
+  const lanBadge = document.getElementById("connect-lan-badge");
+  const ips = info.lan_ips || [];
+  lanBadge.textContent = ips.length ? `Wi-Fi: ${ips[0]}:${info.ws_port}` : `Wi-Fi порт: ${info.ws_port}`;
+
+  const cloudBadge = document.getElementById("connect-cloud-badge");
+  cloudBadge.textContent = connectRuntime.cloudConnected ? "Облако LTE: подключено" : "Облако LTE: переподключение…";
+  cloudBadge.classList.toggle("ok", connectRuntime.cloudConnected);
+
+  const acctHint = document.getElementById("connect-acct-hint");
+  if (state.me?.username && info.acct_room) {
+    acctHint.innerHTML = `Автосинхрон активен для аккаунта <b>@${esc(state.me.username)}</b> — просто откройте <b>Устройства</b> в SoundCloud+ на iPhone.`;
+  }
+
+  document.getElementById("connect-ip-hint").textContent = ips.length
+    ? `Локальный адрес ПК для прямого ввода в Wi-Fi: ${ips.join(", ")} (порт ${info.ws_port})`
+    : `Порт локальной сети: ${info.ws_port}`;
+}
+
+function setupConnectUI() {
+  document.getElementById("btn-connect")?.addEventListener("click", async () => {
+    try {
+      connectRuntime.info = await invoke("connect_get_info");
+    } catch {}
+    updateConnectModalUI();
+    document.getElementById("modal-connect").classList.add("open");
+  });
+
+  document.getElementById("btn-copy-code")?.addEventListener("click", () => {
+    const code = connectRuntime.info?.connect_code || "";
+    if (code && navigator.clipboard) {
+      navigator.clipboard.writeText(code).catch(() => {});
+      showToast("Код сопряжения скопирован");
+    }
+  });
+
+  document.getElementById("btn-regen-code")?.addEventListener("click", async () => {
+    try {
+      connectRuntime.info = await invoke("connect_regenerate_code");
+      updateConnectModalUI();
+      connectCloudRelay();
+      showToast("Код сопряжения обновлён");
+    } catch (e) {
+      showToast(String(e));
+    }
+  });
 }
 
 init();

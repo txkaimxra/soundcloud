@@ -50,6 +50,7 @@ targets:
         UIViewControllerBasedStatusBarAppearance: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: "SoundCloud+ ищет ваш компьютер в локальной сети для мгновенного управления музыкой (SoundCloud+ Connect)."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.scmusic.app

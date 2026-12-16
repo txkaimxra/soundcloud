@@ -7,6 +7,7 @@ import UIKit
 struct MiniPlayerBar: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @ObservedObject private var player = AudioPlayerManager.shared
+    @ObservedObject private var connect = RemoteConnectManager.shared
 
     let onExpand: () -> Void
 
@@ -52,6 +53,15 @@ struct MiniPlayerBar: View {
                             .font(.system(size: isInline ? 11 : 12, weight: .regular))
                             .foregroundStyle(.red)
                             .lineLimit(1)
+                    } else if connect.isControllingRemote, let pcName = connect.activeDeviceDisplayName {
+                        HStack(spacing: 4) {
+                            Image(systemName: "desktopcomputer")
+                                .font(.system(size: isInline ? 9 : 10, weight: .semibold))
+                            Text("\(pcName) • \(track.artistName)")
+                                .font(.system(size: isInline ? 11 : 12.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.green)
                     } else {
                         Text(track.artistName)
                             .font(.system(size: isInline ? 11 : 13, weight: .regular))

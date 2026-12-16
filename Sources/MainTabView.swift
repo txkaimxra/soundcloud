@@ -8,17 +8,67 @@ enum MainTab: Hashable {
     case search
 }
 
+// MARK: - Глобальный роутер пуш-страниц (открывает Артиста и Альбом/Сингл полноценной страницей без модальных шторок)
+
+enum AppNavigationRoute: Hashable {
+    case artist(SCUser)
+    case release(ReleaseDetailTarget)
+    case collection(CollectionDetailMode)
+}
+
+@MainActor
+final class AppRouter: ObservableObject {
+    static let shared = AppRouter()
+
+    @Published var pendingRoute: AppNavigationRoute? = nil
+    @Published var requestDismissFullPlayer: Bool = false
+
+    func navigateFromAnywhere(_ route: AppNavigationRoute) {
+        requestDismissFullPlayer = true
+        pendingRoute = route
+    }
+}
+
+private struct AppRouteDestinationsModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(for: AppNavigationRoute.self) { route in
+                switch route {
+                case .artist(let artist):
+                    ArtistProfileView(artist: artist)
+                case .release(let target):
+                    ReleaseDetailView(target: target)
+                case .collection(let mode):
+                    PlaylistDetailView(mode: mode)
+                }
+            }
+    }
+}
+
+extension View {
+    fileprivate func withAppRouteDestinations() -> some View {
+        modifier(AppRouteDestinationsModifier())
+    }
+}
+
 struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var api = SoundCloudAPI.shared
+    @ObservedObject private var router = AppRouter.shared
 
     @State private var selectedTab: MainTab
     @State private var isFullPlayerPresented: Bool = false
     @State private var fullPlayerInitialMode: PlayerCenterMode = .artwork
     @State private var isSettingsPresented: Bool = false
+    @State private var isConnectPresented: Bool = false
+
+    @State private var homePath = NavigationPath()
+    @State private var streamPath = NavigationPath()
+    @State private var libraryPath = NavigationPath()
+    @State private var searchPath = NavigationPath()
 
     init() {
         switch DemoScreenshotSeeder.activeScene {
@@ -37,7 +87,6 @@ struct MainTabView: View {
     @State private var pendingClipboardURL: String?
     @State private var lastPromptedClipboardURL: String?
     @State private var isResolvingClipboardLink: Bool = false
-    @State private var resolvedCollectionForSheet: CollectionDetailMode?
 
     @Namespace private var playerNamespace
 
@@ -51,26 +100,33 @@ struct MainTabView: View {
 
             TabView(selection: $selectedTab) {
                 Tab("Главная", systemImage: "house.fill", value: MainTab.home) {
-                    NavigationStack {
-                        HomeView(onOpenSettings: { isSettingsPresented = true })
+                    NavigationStack(path: $homePath) {
+                        HomeView(
+                            onOpenSettings: { isSettingsPresented = true },
+                            onOpenConnect: { isConnectPresented = true }
+                        )
+                        .withAppRouteDestinations()
                     }
                 }
 
                 Tab("Поток", systemImage: "dot.radiowaves.left.and.right", value: MainTab.stream) {
-                    NavigationStack {
+                    NavigationStack(path: $streamPath) {
                         StreamView(onOpenSettings: { isSettingsPresented = true })
+                            .withAppRouteDestinations()
                     }
                 }
 
                 Tab("Медиатека", systemImage: "square.stack.fill", value: MainTab.library) {
-                    NavigationStack {
+                    NavigationStack(path: $libraryPath) {
                         LibraryView(onOpenSettings: { isSettingsPresented = true })
+                            .withAppRouteDestinations()
                     }
                 }
 
                 Tab(value: MainTab.search, role: .search) {
-                    NavigationStack {
+                    NavigationStack(path: $searchPath) {
                         SearchView()
+                            .withAppRouteDestinations()
                     }
                 }
             }
@@ -118,33 +174,57 @@ struct MainTabView: View {
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
         }
-        .sheet(item: $resolvedCollectionForSheet) { mode in
-            NavigationStack {
-                PlaylistDetailView(mode: mode)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Готово") {
-                                resolvedCollectionForSheet = nil
-                            }
-                            .fontWeight(.semibold)
-                        }
-                    }
+        .sheet(isPresented: $isConnectPresented) {
+            ConnectDevicesSheetView()
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
+        .onChange(of: router.pendingRoute) { _, route in
+            guard let route else { return }
+            router.pendingRoute = nil
+            let wasPlayerOpen = isFullPlayerPresented
+            if router.requestDismissFullPlayer && isFullPlayerPresented {
+                isFullPlayerPresented = false
             }
-            .preferredColorScheme(theme.themeMode.preferredColorScheme)
-            .tint(theme.accentColor)
+            router.requestDismissFullPlayer = false
+
+            if wasPlayerOpen {
+                // Сразу после сворачивания полноэкранного плеера пушим полноценную страницу на активную вкладку (120fps без двойного рендера)
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 160_000_000)
+                    pushRouteOnActiveTab(route)
+                }
+            } else {
+                pushRouteOnActiveTab(route)
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard DemoScreenshotSeeder.activeScene == nil else { return }
             if newPhase == .active {
                 checkClipboardForSoundCloudLink()
+                RemoteConnectManager.shared.refreshDiscovery()
             } else if newPhase == .background || newPhase == .inactive {
                 player.savePlaybackState()
             }
         }
         .task {
             guard DemoScreenshotSeeder.activeScene == nil else { return }
+            RemoteConnectManager.shared.start()
             try? await api.bootstrapAllData()
             checkClipboardForSoundCloudLink()
+        }
+    }
+
+    private func pushRouteOnActiveTab(_ route: AppNavigationRoute) {
+        switch selectedTab {
+        case .home:
+            homePath.append(route)
+        case .stream:
+            streamPath.append(route)
+        case .library:
+            libraryPath.append(route)
+        case .search:
+            searchPath.append(route)
         }
     }
 
@@ -241,9 +321,13 @@ struct MainTabView: View {
                     fullPlayerInitialMode = .artwork
                     isFullPlayerPresented = true
                 case .playlist(let playlist):
-                    resolvedCollectionForSheet = .playlist(playlist)
+                    if playlist.isAlbumRelease {
+                        router.navigateFromAnywhere(.release(.album(playlist)))
+                    } else {
+                        router.navigateFromAnywhere(.collection(.playlist(playlist)))
+                    }
                 case .user(let artist):
-                    resolvedCollectionForSheet = .artist(artist)
+                    router.navigateFromAnywhere(.artist(artist))
                 }
             } catch {
                 player.showToast("Не удалось открыть ссылку SoundCloud")
@@ -389,6 +473,9 @@ struct TrackRowView: View {
                 let willLike = !isLiked
                 Task {
                     try? await api.toggleLike(for: track)
+                    if RemoteConnectManager.shared.isControllingRemote && player.currentTrack?.id == track.id {
+                        RemoteConnectManager.shared.sendAction("like")
+                    }
                     player.showToast(
                         willLike ? "Добавлено в любимые" : "Удалено из любимых",
                         icon: willLike ? "heart.fill" : "heart.slash"
@@ -443,6 +530,20 @@ struct TrackRowView: View {
         }
 
         Button {
+            AppRouter.shared.navigateFromAnywhere(.release(.single(track, resolveParentAlbum: true)))
+        } label: {
+            Label("Перейти к релизу", systemImage: "square.stack")
+        }
+
+        if let artist = track.user {
+            Button {
+                AppRouter.shared.navigateFromAnywhere(.artist(artist))
+            } label: {
+                Label("Перейти к артисту", systemImage: "person.crop.circle")
+            }
+        }
+
+        Button {
             showAudioSourceSheet = true
         } label: {
             Label("Выбрать источник звука", systemImage: "waveform.badge.magnifyingglass")
@@ -460,6 +561,9 @@ struct TrackRowView: View {
             let willLike = !isLiked
             Task {
                 try? await api.toggleLike(for: track)
+                if RemoteConnectManager.shared.isControllingRemote && player.currentTrack?.id == track.id {
+                    RemoteConnectManager.shared.sendAction("like")
+                }
                 player.showToast(
                     willLike ? "Добавлено в любимые" : "Удалено из любимых",
                     icon: willLike ? "heart.fill" : "heart.slash"

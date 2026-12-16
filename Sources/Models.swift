@@ -357,6 +357,13 @@ struct SCPlaylist: Codable, Identifiable, Hashable {
         return TimeFormatter.yearString(date)
     }
 
+    /// Определяет, является ли плейлист релизом (Альбом / EP / Сингл), а не пользовательской подборкой
+    var isAlbumRelease: Bool {
+        if isAlbum == true { return true }
+        let kind = (setType ?? "").lowercased()
+        return kind == "album" || kind == "ep" || kind == "single"
+    }
+
     /// Определяет, является ли релиз EP/синглом (≤ 6 треков или set_type == ep/single)
     var isEPOrSingle: Bool {
         let kind = (setType ?? "").lowercased()

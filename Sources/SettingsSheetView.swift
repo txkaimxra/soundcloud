@@ -21,11 +21,13 @@ struct SettingsSheetView: View {
 
     @State private var showClearCacheConfirmation: Bool = false
     @State private var showEqualizerSheet: Bool = false
+    @State private var showConnectSheet: Bool = false
 
     var body: some View {
         NavigationStack {
             Form {
                 accountSection
+                connectDevicesSection
                 networkAndProxySection
                 appearanceSection
                 audioAndStorageSection
@@ -46,6 +48,11 @@ struct SettingsSheetView: View {
             }
             .sheet(isPresented: $showEqualizerSheet) {
                 EqualizerSheetView()
+                    .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                    .tint(theme.accentColor)
+            }
+            .sheet(isPresented: $showConnectSheet) {
+                ConnectDevicesSheetView()
                     .preferredColorScheme(theme.themeMode.preferredColorScheme)
                     .tint(theme.accentColor)
             }
@@ -158,6 +165,44 @@ struct SettingsSheetView: View {
             Text("Аккаунт SoundCloud")
         } footer: {
             Text("Актуальный client_id обновляется автоматически из бандлов SoundCloud. Токен хранится локально в защищённой связке ключей iOS Keychain.")
+        }
+    }
+
+    // MARK: - 1.5. SoundCloud+ Connect (Управление ПК с iPhone)
+
+    private var connectDevicesSection: some View {
+        Section {
+            Button {
+                showConnectSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "laptopcomputer.and.iphone")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(RemoteConnectManager.shared.isControllingRemote ? Color.green : theme.accentColor)
+                        .frame(width: 28)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Устройства SoundCloud+ Connect")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Text(
+                            RemoteConnectManager.shared.isControllingRemote
+                                ? "Активно: \(RemoteConnectManager.shared.activeDeviceDisplayName ?? "ПК Windows")"
+                                : "Управление воспроизведением на ПК по Wi-Fi и через интернет"
+                        )
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        } header: {
+            Text("Синхронизация с ПК")
         }
     }
 

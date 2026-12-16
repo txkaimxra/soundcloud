@@ -1,6 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn generate_pair_code() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(482915);
+    let pid = std::process::id() as u128;
+    let mixed = ((nanos ^ (pid * 2654435761)) % 900_000) + 100_000;
+    mixed.to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,6 +31,7 @@ pub struct AppConfig {
     pub speed: f32,
     pub pitch_shift: bool,
     pub volume: f32,
+    pub connect_code: String,
 }
 
 impl Default for AppConfig {
@@ -40,11 +52,16 @@ impl Default for AppConfig {
             speed: 1.0,
             pitch_shift: true,
             volume: 0.85,
+            connect_code: generate_pair_code(),
         }
     }
 }
 
 impl AppConfig {
+    pub fn regenerate_code() -> String {
+        generate_pair_code()
+    }
+
     pub fn config_path() -> PathBuf {
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         let dir = base.join("SoundCloudPlus");
@@ -55,11 +72,17 @@ impl AppConfig {
     pub fn load() -> Self {
         let path = Self::config_path();
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+                if cfg.connect_code.chars().filter(|c| c.is_ascii_digit()).count() != 6 {
+                    cfg.connect_code = generate_pair_code();
+                    let _ = cfg.save();
+                }
                 return cfg;
             }
         }
-        Self::default()
+        let fresh = Self::default();
+        let _ = fresh.save();
+        fresh
     }
 
     pub fn save(&self) -> Result<(), String> {

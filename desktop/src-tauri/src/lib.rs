@@ -1,9 +1,11 @@
 mod config;
+mod remote_connect;
 mod soundcloud;
 mod stream_proxy;
 mod taskbar_widget;
 
 use config::AppConfig;
+use remote_connect::{ConnectInfo, RemoteConnectState};
 use serde_json::Value;
 use soundcloud::{AudioSourceCandidate, PingResult, ResolvedStream, SoundCloudState};
 use std::sync::Arc;
@@ -19,9 +21,13 @@ async fn get_config(state: State<'_, Arc<SoundCloudState>>) -> Result<AppConfig,
 async fn save_config(
     cfg: AppConfig,
     state: State<'_, Arc<SoundCloudState>>,
+    connect_state: State<'_, Arc<RemoteConnectState>>,
 ) -> Result<AppConfig, String> {
     cfg.save()?;
     state.rebuild_client(&cfg).await?;
+    connect_state
+        .refresh_credentials(&cfg.oauth_token, &cfg.connect_code)
+        .await;
     *state.config.write().await = cfg.clone();
     *state.current_user_id.write().await = None;
     Ok(cfg)
@@ -221,16 +227,64 @@ fn win_start_drag(window: WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
 }
 
+// Команды SoundCloud+ Connect (управление ПК с телефона по Wi-Fi и через интернет)
+#[tauri::command]
+async fn connect_get_info(
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<ConnectInfo, String> {
+    Ok(connect_state.snapshot_info().await)
+}
+
+#[tauri::command]
+async fn connect_regenerate_code(
+    state: State<'_, Arc<SoundCloudState>>,
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<ConnectInfo, String> {
+    let new_code = AppConfig::regenerate_code();
+    let mut cfg = state.config.read().await.clone();
+    cfg.connect_code = new_code.clone();
+    cfg.save()?;
+    *state.config.write().await = cfg.clone();
+    connect_state
+        .refresh_credentials(&cfg.oauth_token, &new_code)
+        .await;
+    Ok(connect_state.snapshot_info().await)
+}
+
+#[tauri::command]
+async fn connect_broadcast_state(
+    state_json: String,
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<(), String> {
+    *connect_state.last_state_json.write().await = state_json.clone();
+    let _ = connect_state.tx_broadcast.send(state_json);
+    Ok(())
+}
+
+#[tauri::command]
+fn connect_poll_cmds(
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<Vec<Value>, String> {
+    let mut q = connect_state
+        .incoming_cmds
+        .lock()
+        .map_err(|e| e.to_string())?;
+    Ok(std::mem::take(&mut *q))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cfg = AppConfig::load();
+    let connect_state = Arc::new(RemoteConnectState::new(&cfg.oauth_token, &cfg.connect_code));
     let sc_state = Arc::new(SoundCloudState::new(cfg));
     let mini_bridge = Arc::new(MiniBridge::default());
     let sc_for_proxy = sc_state.clone();
+    let connect_for_setup = connect_state.clone();
 
     tauri::Builder::default()
         .manage(sc_state)
         .manage(mini_bridge)
+        .manage(connect_state)
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
@@ -240,11 +294,18 @@ pub fn run() {
                 }
             }
         })
-        .setup(move |_app| {
+        .setup(move |app| {
+            if let Ok(mut guard) = connect_for_setup.app_handle.lock() {
+                *guard = Some(app.handle().clone());
+            }
             let st = sc_for_proxy.clone();
+            let cst = connect_for_setup.clone();
             tauri::async_runtime::spawn(async move {
                 let port = stream_proxy::start_stream_proxy(st.client.clone()).await;
                 *st.proxy_port.write().await = port;
+            });
+            tauri::async_runtime::spawn(async move {
+                remote_connect::start_connect_servers(cst).await;
             });
             Ok(())
         })
@@ -275,7 +336,11 @@ pub fn run() {
             win_minimize,
             win_toggle_maximize,
             win_close,
-            win_start_drag
+            win_start_drag,
+            connect_get_info,
+            connect_regenerate_code,
+            connect_broadcast_state,
+            connect_poll_cmds
         ])
         .run(tauri::generate_context!())
         .expect("error while running SoundCloud+ desktop");
