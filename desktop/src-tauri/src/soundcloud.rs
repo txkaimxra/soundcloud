@@ -898,12 +898,71 @@ impl SoundCloudState {
             .unwrap_or_else(|_| Client::new())
     }
 
+    #[cfg(windows)]
+    async fn curl_get_text(
+        url_with_query: &str,
+        headers: &[(&str, &str)],
+        proxy_url: Option<&str>,
+    ) -> Option<String> {
+        let mut cmd = tokio::process::Command::new("curl.exe");
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.args(["-sS", "-L", "--fail", "--max-time", "12"]);
+        if let Some(p) = proxy_url {
+            cmd.args(["-x", p]);
+        }
+        for (k, v) in headers {
+            cmd.args(["-H", &format!("{k}: {v}")]);
+        }
+        cmd.arg(url_with_query);
+        let output = cmd.output().await.ok()?;
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !text.trim().is_empty() {
+                return Some(text);
+            }
+        }
+        None
+    }
+
     async fn lyrics_get_text(
         &self,
         url: &str,
         query: &[(&str, &str)],
         headers: &[(&str, &str)],
     ) -> Option<String> {
+        // Для Genius Cloudflare блокирует JA3/JA4 fingerprint rustls (HTTP 403),
+        // поэтому на Windows используем системный curl.exe (SChannel TLS) с откатом на прокси.
+        #[cfg(windows)]
+        if url.contains("genius.com") {
+            let full_url = if query.is_empty() {
+                url.to_string()
+            } else {
+                url::Url::parse_with_params(url, query)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| url.to_string())
+            };
+            if let Some(text) = Self::curl_get_text(&full_url, headers, None).await {
+                return Some(text);
+            }
+            let cfg = self.config.read().await.clone();
+            if cfg.proxy_enabled && !cfg.proxy_host.trim().is_empty() && cfg.proxy_port > 0 {
+                let scheme = if cfg.proxy_type.to_lowercase() == "http" {
+                    "http"
+                } else {
+                    "socks5h"
+                };
+                let auth = if !cfg.proxy_username.trim().is_empty() {
+                    format!("{}:{}@", cfg.proxy_username.trim(), cfg.proxy_password)
+                } else {
+                    String::new()
+                };
+                let p_url = format!("{scheme}://{auth}{}:{}", cfg.proxy_host.trim(), cfg.proxy_port);
+                if let Some(text) = Self::curl_get_text(&full_url, headers, Some(&p_url)).await {
+                    return Some(text);
+                }
+            }
+        }
+
         let direct = Self::build_direct_lyrics_client();
         let mut req1 = direct.get(url).query(query);
         for (k, v) in headers {
@@ -1239,19 +1298,23 @@ impl SoundCloudState {
                         continue;
                     }
                     let mut score = 0;
-                    if !expected_artist.is_empty()
+                    let artist_ok = !expected_artist.is_empty()
                         && (Self::text_matches(expected_artist, artist_names)
-                            || Self::text_matches(expected_artist, full_title))
-                    {
+                            || Self::text_matches(expected_artist, full_title));
+                    let title_ok = !expected_title.is_empty()
+                        && (Self::text_matches(expected_title, song_title)
+                            || Self::text_matches(expected_title, full_title));
+                    if artist_ok {
                         score += 50;
                     }
-                    if !expected_title.is_empty()
-                        && (Self::text_matches(expected_title, song_title)
-                            || Self::text_matches(expected_title, full_title))
-                    {
+                    if title_ok {
                         score += 40;
                     }
-                    if !expected_artist.is_empty() && score < 40 {
+                    // Если известен артист, требуем совпадение артиста (чтобы не ловить чужие треки с тем же названием)
+                    if !expected_artist.is_empty() && !artist_ok {
+                        continue;
+                    }
+                    if !expected_title.is_empty() && !title_ok {
                         continue;
                     }
                     scored.push((score, u.to_string()));
@@ -1324,17 +1387,10 @@ impl SoundCloudState {
             return plain;
         }
 
-        // Шаг 3: Фоллбэк только по названию (если перезалив с фан-аккаунта)
-        if !title.is_empty() && title.to_lowercase() != full_query.to_lowercase() {
+        // Шаг 3: Поиск только по названию допускается ТОЛЬКО если артист неизвестен (например, ручной поиск по фразе)
+        if artist.is_empty() && !title.is_empty() && title.to_lowercase() != full_query.to_lowercase() {
             if let Some(genius) = self.fetch_genius_lyrics(title, "", title).await {
                 return genius;
-            }
-            let tol = if duration > 15.0 { Some(5.0) } else { None };
-            if let Some(title_only) = self
-                .fetch_lrclib_search(title, "", duration, tol, Some(title))
-                .await
-            {
-                return title_only;
             }
         }
 
