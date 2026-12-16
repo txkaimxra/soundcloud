@@ -10,7 +10,7 @@
 <body>
   <div id="app" class="app-shell">
     <!-- Frameless Windows Titlebar -->
-    <header class="titlebar" data-tauri-drag-region>
+    <header class="titlebar">
       <div class="titlebar-left">
         <button id="btn-back" class="nav-circle-btn" title="Назад" disabled>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M10.5 3.2L5.7 8l4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -18,9 +18,9 @@
         <button id="btn-forward" class="nav-circle-btn" title="Вперёд" disabled>
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M5.5 3.2L10.3 8l-4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
-        <span class="titlebar-brand" data-tauri-drag-region>Cloud X</span>
+        <span class="titlebar-brand">Cloud X</span>
       </div>
-      <div class="titlebar-drag" data-tauri-drag-region></div>
+      <div class="titlebar-drag"></div>
       <div class="titlebar-controls">
         <button id="btn-refresh" class="win-btn" title="Обновить">
           <svg viewBox="0 0 16 16" width="13" height="13"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.8v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>

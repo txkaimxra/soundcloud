@@ -2179,16 +2179,27 @@ async function init() {
   applyAudioSettings();
   document.getElementById("volume-fill").style.transform = `scaleX(${state.config.volume ?? 0.85})`;
 
-  // Window controls & native titlebar dragging (via direct Rust commands — zero ACL issues!)
-  document.getElementById("win-min").addEventListener("click", () => invoke("win_minimize").catch(() => {}));
-  document.getElementById("win-max").addEventListener("click", () => invoke("win_toggle_maximize").catch(() => {}));
-  document.getElementById("win-close").addEventListener("click", () => invoke("win_close").catch(() => {}));
-  document.getElementById("btn-refresh").addEventListener("click", () => bootstrapData());
+  // Window controls & native titlebar dragging (isolated from control buttons — zero stolen clicks!)
+  const bindWinBtn = (id, fn) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("mousedown", (e) => e.stopPropagation());
+    el.addEventListener("dblclick", (e) => e.stopPropagation());
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    });
+  };
+  bindWinBtn("win-min", () => invoke("win_minimize").catch(() => {}));
+  bindWinBtn("win-max", () => invoke("win_toggle_maximize").catch(() => {}));
+  bindWinBtn("win-close", () => invoke("win_close").catch(() => {}));
+  bindWinBtn("btn-refresh", () => bootstrapData());
 
   const bindDragRegion = (el) => {
     if (!el) return;
     el.addEventListener("mousedown", (e) => {
-      if (e.button !== 0 || e.target.closest("button, input, select")) return;
+      if (e.button !== 0 || e.target.closest("button, input, select, .titlebar-controls")) return;
       if (e.detail === 2) {
         invoke("win_toggle_maximize").catch(() => {});
       } else {
@@ -2196,7 +2207,8 @@ async function init() {
       }
     });
   };
-  bindDragRegion(document.querySelector(".titlebar"));
+  bindDragRegion(document.querySelector(".titlebar-drag"));
+  bindDragRegion(document.querySelector(".titlebar-brand"));
   bindDragRegion(document.getElementById("np-drag-bar"));
 
   // History

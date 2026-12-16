@@ -421,11 +421,15 @@ fn win_toggle_maximize(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn win_close(
+fn win_close(
     app: AppHandle,
     state: State<'_, Arc<SoundCloudState>>,
 ) -> Result<(), String> {
-    let close_to_tray = state.config.read().await.close_to_tray;
+    let close_to_tray = state
+        .config
+        .try_read()
+        .map(|c| c.close_to_tray)
+        .unwrap_or(true);
     if close_to_tray {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.hide();

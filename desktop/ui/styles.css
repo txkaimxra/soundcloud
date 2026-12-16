@@ -121,7 +121,7 @@ html, body {
 }
 
 .win-btn {
-  width: 44px;
+  width: 46px;
   height: 100%;
   border: none;
   background: transparent;
@@ -129,8 +129,11 @@ html, body {
   display: grid;
   place-items: center;
   cursor: pointer;
+  position: relative;
+  z-index: 5;
   transition: background 0.12s, color 0.12s;
 }
+.win-btn svg { pointer-events: none; }
 .win-btn:hover { background: var(--surface-hover); color: var(--text); }
 .win-close:hover { background: #E81123; color: #FFF; }
 
