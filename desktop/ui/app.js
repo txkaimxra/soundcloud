@@ -1794,6 +1794,7 @@ function openSettingsModal() {
   document.getElementById("cfg-proxy-pass").value = c.proxy_password || "";
   document.getElementById("cfg-theme").value = c.theme || "dark";
   document.getElementById("cfg-accent").value = c.accent_color || "#FA243C";
+  document.getElementById("cfg-close-to-tray").checked = c.close_to_tray !== false;
   document.getElementById("ping-status").textContent = "";
   document.getElementById("modal-settings").classList.add("open");
 }
@@ -2078,6 +2079,7 @@ async function init() {
       proxy_password: document.getElementById("cfg-proxy-pass").value,
       theme: document.getElementById("cfg-theme").value,
       accent_color: document.getElementById("cfg-accent").value,
+      close_to_tray: document.getElementById("cfg-close-to-tray").checked,
     };
     try {
       state.config = await invoke("save_config", { cfg: nextCfg });

@@ -10,7 +10,11 @@ use serde_json::Value;
 use soundcloud::{AudioSourceCandidate, PingResult, ResolvedStream, SoundCloudState};
 use std::sync::Arc;
 use taskbar_widget::{MiniBridge, MiniCommand, MiniPlayerState};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, State, WebviewWindow,
+};
 
 #[tauri::command]
 async fn get_config(state: State<'_, Arc<SoundCloudState>>) -> Result<AppConfig, String> {
@@ -270,11 +274,21 @@ fn win_toggle_maximize(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn win_close(app: AppHandle) -> Result<(), String> {
-    if let Some(mini) = app.get_webview_window("taskbar-mini") {
-        let _ = mini.close();
+async fn win_close(
+    app: AppHandle,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<(), String> {
+    let close_to_tray = state.config.read().await.close_to_tray;
+    if close_to_tray {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+    } else {
+        if let Some(mini) = app.get_webview_window("taskbar-mini") {
+            let _ = mini.close();
+        }
+        app.exit(0);
     }
-    app.exit(0);
     Ok(())
 }
 
@@ -343,14 +357,64 @@ pub fn run() {
         .manage(connect_state)
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
-                    if let Some(mini) = window.app_handle().get_webview_window("taskbar-mini") {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let close_to_tray = window
+                        .app_handle()
+                        .try_state::<Arc<SoundCloudState>>()
+                        .and_then(|st| st.config.try_read().ok().map(|c| c.close_to_tray))
+                        .unwrap_or(true);
+                    if close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else if let Some(mini) = window.app_handle().get_webview_window("taskbar-mini") {
                         let _ = mini.close();
                     }
                 }
             }
         })
         .setup(move |app| {
+            let open_item = MenuItem::with_id(app, "tray_open", "Открыть SoundCloud+", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", "Выход", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .menu(&tray_menu)
+                .tooltip("SoundCloud+")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_open" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "tray_quit" => {
+                        if let Some(mini) = app.get_webview_window("taskbar-mini") {
+                            let _ = mini.close();
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            tray_builder.build(app)?;
             if let Ok(mut guard) = connect_for_setup.app_handle.lock() {
                 *guard = Some(app.handle().clone());
             }

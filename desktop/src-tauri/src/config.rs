@@ -34,6 +34,7 @@ pub struct AppConfig {
     pub connect_code: String,
     pub saved_albums: Vec<serde_json::Value>,
     pub removed_album_ids: Vec<i64>,
+    pub close_to_tray: bool,
 }
 
 impl Default for AppConfig {
@@ -57,6 +58,7 @@ impl Default for AppConfig {
             connect_code: generate_pair_code(),
             saved_albums: Vec::new(),
             removed_album_ids: Vec::new(),
+            close_to_tray: true,
         }
     }
 }
