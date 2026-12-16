@@ -20,6 +20,7 @@ settings:
     ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     ENABLE_BITCODE: NO
+    MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -30,16 +31,63 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
+      - path: Resources/AlternateIcons/AppIconMinimal@2x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconMinimal@3x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconNeon@2x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconNeon@3x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconAnime@2x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconAnime@3x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconChrome@2x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconChrome@3x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconAmber@2x.png
+        buildPhase: resources
+      - path: Resources/AlternateIcons/AppIconAmber@3x.png
+        buildPhase: resources
     info:
       path: Resources/Info.plist
       properties:
-        CFBundleDisplayName: SoundCloud+
-        CFBundleName: SoundCloud+
+        CFBundleDisplayName: Cloud X
+        CFBundleName: Cloud X
         CFBundleDevelopmentRegion: ru
         CFBundleLocalizations:
           - ru
-        CFBundleShortVersionString: "1.1.0"
+        CFBundleShortVersionString: "2.0.0"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconName: AppIcon
+            CFBundleIconFiles:
+              - AppIcon60x60
+            UIPrerenderedIcon: false
+          CFBundleAlternateIcons:
+            AppIconMinimal:
+              CFBundleIconFiles:
+                - AppIconMinimal
+              UIPrerenderedIcon: false
+            AppIconNeon:
+              CFBundleIconFiles:
+                - AppIconNeon
+              UIPrerenderedIcon: false
+            AppIconAnime:
+              CFBundleIconFiles:
+                - AppIconAnime
+              UIPrerenderedIcon: false
+            AppIconChrome:
+              CFBundleIconFiles:
+                - AppIconChrome
+              UIPrerenderedIcon: false
+            AppIconAmber:
+              CFBundleIconFiles:
+                - AppIconAmber
+              UIPrerenderedIcon: false
         LSRequiresIPhoneOS: true
         UILaunchScreen:
           UIColorName: ""
@@ -50,7 +98,7 @@ targets:
         UIViewControllerBasedStatusBarAppearance: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSLocalNetworkUsageDescription: "SoundCloud+ ищет ваш компьютер в локальной сети для мгновенного управления музыкой (SoundCloud+ Connect)."
+        NSLocalNetworkUsageDescription: "Cloud X ищет ваш компьютер в локальной сети для мгновенного управления музыкой (Cloud X Connect)."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.scmusic.app

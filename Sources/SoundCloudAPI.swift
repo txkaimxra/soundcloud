@@ -161,6 +161,9 @@ final class SoundCloudAPI: ObservableObject {
         followedArtists = []
         streamItems = []
         lastErrorMessage = nil
+        Task {
+            await SoundCloudAuthSession.clearWebCookiesAndData()
+        }
     }
 
     /// Локальное демо-наполнение только при запуске с флагом `--ui-screenshot-scene` в iOS Simulator

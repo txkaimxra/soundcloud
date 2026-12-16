@@ -1,5 +1,56 @@
 import SwiftUI
 
+// MARK: - Варианты иконки приложения Cloud X
+
+enum AppIconOption: String, CaseIterable, Identifiable {
+    case classic
+    case minimal
+    case neon
+    case anime
+    case chrome
+    case amber
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classic: return "Классика"
+        case .minimal: return "Минимализм"
+        case .neon: return "Неон"
+        case .anime: return "Аниме"
+        case .chrome: return "Хром"
+        case .amber: return "Янтарь"
+        }
+    }
+
+    /// Имя для `UIApplication.shared.setAlternateIconName(...)` (`nil` = основная иконка)
+    var alternateIconName: String? {
+        switch self {
+        case .classic: return nil
+        case .minimal: return "AppIconMinimal"
+        case .neon: return "AppIconNeon"
+        case .anime: return "AppIconAnime"
+        case .chrome: return "AppIconChrome"
+        case .amber: return "AppIconAmber"
+        }
+    }
+
+    var previewAssetName: String {
+        switch self {
+        case .classic: return "IconPreviewClassic"
+        case .minimal: return "IconPreviewMinimal"
+        case .neon: return "IconPreviewNeon"
+        case .anime: return "IconPreviewAnime"
+        case .chrome: return "IconPreviewChrome"
+        case .amber: return "IconPreviewAmber"
+        }
+    }
+
+    static func from(alternateIconName: String?) -> AppIconOption {
+        allCases.first { $0.alternateIconName == alternateIconName } ?? .classic
+    }
+}
+
 struct SettingsSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var systemScheme
@@ -10,11 +61,13 @@ struct SettingsSheetView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var cache = OfflineCacheManager.shared
 
-    @State private var tokenInput: String = ""
-    @State private var isSavingToken: Bool = false
-    @State private var tokenStatusMessage: String?
-    @State private var tokenStatusIsError: Bool = false
-    @State private var showTokenHelp: Bool = false
+    @State private var showWebAuthSheet: Bool = false
+    @State private var isAuthenticating: Bool = false
+    @State private var authStatusMessage: String?
+    @State private var authStatusIsError: Bool = false
+
+    @State private var selectedAppIcon: AppIconOption = .classic
+    @State private var iconChangeError: String?
 
     @State private var isCheckingPing: Bool = false
     @State private var pingResult: ProxyCheckResult?
@@ -32,7 +85,7 @@ struct SettingsSheetView: View {
                 appearanceSection
                 audioAndStorageSection
             }
-            .navigationTitle("Настройки")
+            .navigationTitle("Cloud X")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -43,8 +96,15 @@ struct SettingsSheetView: View {
                 }
             }
             .onAppear {
-                tokenInput = api.oauthToken
+                selectedAppIcon = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
                 cache.recalculateCacheSize()
+            }
+            .sheet(isPresented: $showWebAuthSheet) {
+                SoundCloudAuthSheetView { extractedToken in
+                    handleExtractedOAuthToken(extractedToken)
+                }
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
             }
             .sheet(isPresented: $showEqualizerSheet) {
                 EqualizerSheetView()
@@ -109,54 +169,49 @@ struct SettingsSheetView: View {
                 .padding(.vertical, 4)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("OAuth-токен (`oauth_token`)")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-
-                SecureField("Например: 2-294810-123456789-abcdef...", text: $tokenInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.system(size: 14, design: .monospaced))
-            }
-
             Button {
-                saveTokenAction()
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                authStatusMessage = nil
+                showWebAuthSheet = true
             } label: {
-                HStack {
-                    if isSavingToken {
+                HStack(spacing: 10) {
+                    if isAuthenticating {
                         ProgressView()
-                            .padding(.trailing, 6)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "cloud.fill")
+                            .font(.system(size: 16, weight: .semibold))
                     }
-                    Text(api.isAuthenticated ? "Обновить токен и синхронизировать" : "Войти по токену")
-                        .fontWeight(.semibold)
+                    Text(api.isAuthenticated ? "Переподключить SoundCloud" : "Войти через SoundCloud")
+                        .font(.system(size: 15, weight: .semibold))
                 }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(theme.accentColor)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
+                        )
+                )
             }
-            .disabled(isSavingToken || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
+            .disabled(isAuthenticating || showWebAuthSheet)
+            .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
 
-            DisclosureGroup("Как получить oauth_token?", isExpanded: $showTokenHelp) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("1. Откройте soundcloud.com в браузере на компьютере и войдите в свой аккаунт.")
-                    Text("2. Нажмите F12 (DevTools) → вкладка «Application» (или «Хранилище») → «Cookies» → `https://soundcloud.com`.")
-                    Text("3. Скопируйте значение cookie с именем `oauth_token` (строка вида `2-xxxxxx-...`) и вставьте в поле выше.")
-                }
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 4)
-            }
-
-            if let tokenStatusMessage {
-                Text(tokenStatusMessage)
+            if let authStatusMessage {
+                Text(authStatusMessage)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(tokenStatusIsError ? Color.red : Color.green)
+                    .foregroundStyle(authStatusIsError ? Color.red : Color.green)
             }
 
             if api.isAuthenticated {
                 Button(role: .destructive) {
                     api.logout()
-                    tokenInput = ""
-                    tokenStatusMessage = "Вы вышли из аккаунта SoundCloud."
-                    tokenStatusIsError = false
+                    authStatusMessage = "Вы вышли из аккаунта. Сессия и cookies очищены."
+                    authStatusIsError = false
                 } label: {
                     Text("Выйти из аккаунта")
                 }
@@ -164,7 +219,7 @@ struct SettingsSheetView: View {
         } header: {
             Text("Аккаунт SoundCloud")
         } footer: {
-            Text("Актуальный client_id обновляется автоматически из бандлов SoundCloud. Токен хранится локально в защищённой связке ключей iOS Keychain.")
+            Text("Cloud X 2.0.0 • Авторизация проходит напрямую через страницу SoundCloud. Токен сохраняется в защищённой связке ключей iOS Keychain.")
         }
     }
 
@@ -182,7 +237,7 @@ struct SettingsSheetView: View {
                         .frame(width: 28)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Устройства SoundCloud+ Connect")
+                        Text("Устройства Cloud X Connect")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(.primary)
                         Text(
@@ -352,6 +407,69 @@ struct SettingsSheetView: View {
 
             ColorPicker("Свой цвет акцента", selection: $theme.customColor, supportsOpacity: false)
 
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Иконка приложения")
+                    .font(.system(size: 15))
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(AppIconOption.allCases) { option in
+                            let isSelected = selectedAppIcon == option
+                            Button {
+                                applyAppIcon(option)
+                            } label: {
+                                VStack(spacing: 7) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        Image(option.previewAssetName)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 60, height: 60)
+                                            .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 13.5, style: .continuous)
+                                                    .strokeBorder(
+                                                        isSelected ? theme.accentColor : Color.primary.opacity(0.14),
+                                                        lineWidth: isSelected ? 2.5 : 0.6
+                                                    )
+                                            )
+                                            .shadow(
+                                                color: Color.black.opacity(isSelected ? 0.24 : 0.10),
+                                                radius: isSelected ? 8 : 3,
+                                                y: 3
+                                            )
+
+                                        if isSelected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 17, weight: .bold))
+                                                .foregroundStyle(.white, theme.accentColor)
+                                                .offset(x: 4, y: 4)
+                                        }
+                                    }
+                                    .frame(width: 64, height: 64)
+
+                                    Text(option.title)
+                                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? theme.accentColor : Color.primary)
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 70)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 2)
+                }
+
+                if let iconChangeError {
+                    Text(iconChangeError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.vertical, 4)
+
             Picker("Стиль обложки в плеере", selection: $theme.artworkStyle) {
                 ForEach(PlayerArtworkStyle.allCases) { style in
                     Text(style.title).tag(style)
@@ -458,21 +576,44 @@ struct SettingsSheetView: View {
 
     // MARK: - Действия
 
-    private func saveTokenAction() {
-        isSavingToken = true
-        tokenStatusMessage = nil
+    private func handleExtractedOAuthToken(_ rawToken: String) {
+        guard !isAuthenticating else { return }
+        isAuthenticating = true
+        authStatusMessage = nil
         Task {
             do {
-                try await api.updateOAuthToken(tokenInput)
+                try await api.updateOAuthToken(rawToken)
                 if let user = api.currentUser {
-                    tokenStatusMessage = "Успешный вход: \(user.displayName) (\(user.subscriptionDisplayTitle))"
-                    tokenStatusIsError = false
+                    authStatusMessage = "Успешный вход: \(user.displayName) (\(user.subscriptionDisplayTitle))"
+                    authStatusIsError = false
                 }
+                AppRouter.shared.switchToTab(.stream)
+                dismiss()
             } catch {
-                tokenStatusMessage = error.localizedDescription
-                tokenStatusIsError = true
+                authStatusMessage = error.localizedDescription
+                authStatusIsError = true
             }
-            isSavingToken = false
+            isAuthenticating = false
+        }
+    }
+
+    private func applyAppIcon(_ option: AppIconOption) {
+        guard UIApplication.shared.supportsAlternateIcons else {
+            iconChangeError = "Смена иконки не поддерживается на этом устройстве."
+            return
+        }
+        iconChangeError = nil
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIApplication.shared.setAlternateIconName(option.alternateIconName) { error in
+            DispatchQueue.main.async {
+                if let error {
+                    iconChangeError = "Не удалось сменить иконку: \(error.localizedDescription)"
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                        selectedAppIcon = option
+                    }
+                }
+            }
         }
     }
 

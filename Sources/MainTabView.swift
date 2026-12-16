@@ -22,10 +22,15 @@ final class AppRouter: ObservableObject {
 
     @Published var pendingRoute: AppNavigationRoute? = nil
     @Published var requestDismissFullPlayer: Bool = false
+    @Published var requestedTab: MainTab? = nil
 
     func navigateFromAnywhere(_ route: AppNavigationRoute) {
         requestDismissFullPlayer = true
         pendingRoute = route
+    }
+
+    func switchToTab(_ tab: MainTab) {
+        requestedTab = tab
     }
 }
 
@@ -164,6 +169,11 @@ struct MainTabView: View {
             ConnectDevicesSheetView()
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
+        }
+        .onChange(of: router.requestedTab) { _, tab in
+            guard let tab else { return }
+            router.requestedTab = nil
+            selectedTab = tab
         }
         .onChange(of: router.pendingRoute) { _, route in
             guard let route else { return }

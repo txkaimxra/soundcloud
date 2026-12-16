@@ -116,7 +116,7 @@ struct ConnectDevicesSheetView: View {
 
     private var devicesListSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("SoundCloud+ Connect")
+            Text("Cloud X Connect")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
@@ -168,10 +168,10 @@ struct ConnectDevicesSheetView: View {
                             .scaleEffect(0.85)
                             .frame(width: 30)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Ищем запущенный SoundCloud+ на ПК…")
+                            Text("Ищем запущенный Cloud X на ПК…")
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(.primary)
-                            Text("Откройте SoundCloud+.exe на компьютере (работает по Wi-Fi и через мобильный интернет)")
+                            Text("Откройте клиент на компьютере (работает по Wi-Fi и через мобильный интернет)")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         }

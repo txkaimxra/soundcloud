@@ -84,10 +84,13 @@ jobs:
           fi
           cp -f "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-120.png" "$DEST_APP/AppIcon60x60@2x.png"
           cp -f "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-180.png" "$DEST_APP/AppIcon60x60@3x.png"
+          cp -f Resources/AlternateIcons/AppIcon*.png "$DEST_APP/" 2>/dev/null || true
 
-          # Гарантируем CFBundleDisplayName, CFBundleIconName и CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SoundCloud+" "$PLIST" 2>/dev/null || \
-            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string SoundCloud+" "$PLIST"
+          # Гарантируем CFBundleDisplayName, CFBundleName, CFBundleIconName и CFBundleIcons:CFBundlePrimaryIcon
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Cloud X'" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Cloud X'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName 'Cloud X'" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleName string 'Cloud X'" "$PLIST"
 
           /usr/libexec/PlistBuddy -c "Set :CFBundleIconName AppIcon" "$PLIST" 2>/dev/null || \
             /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$PLIST"

@@ -104,7 +104,7 @@ struct TrackShareCardView: View {
                 HStack(spacing: 14) {
                     Image(systemName: "waveform")
                         .font(.system(size: 30, weight: .bold))
-                    Text("SoundCloud+")
+                    Text("Cloud X")
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                 }
                 .foregroundStyle(Color.white.opacity(0.86))

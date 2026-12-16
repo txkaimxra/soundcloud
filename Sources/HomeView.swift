@@ -80,7 +80,7 @@ struct HomeView: View {
                     }
                 }
                 .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
-                .accessibilityLabel("Устройства SoundCloud+ Connect")
+                .accessibilityLabel("Устройства Cloud X Connect")
             }
 
             Button(action: onOpenSettings) {
@@ -114,10 +114,10 @@ struct HomeView: View {
                     .background(Circle().fill(theme.accentColor.opacity(0.14)))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Войдите в SoundCloud")
+                    Text("Войдите в Cloud X")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text("Укажите oauth_token в настройках для синхронизации медиатеки и ПК.")
+                    Text("Войдите через SoundCloud в настройках для синхронизации медиатеки и ПК.")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)

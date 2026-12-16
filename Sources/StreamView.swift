@@ -171,7 +171,7 @@ struct StreamView: View {
             Text("Лента ваших подписок")
                 .font(.system(size: 20, weight: .bold))
 
-            Text("Войдите по oauth_token в настройках, чтобы слушать свежие релизы и репосты от артистов, на которых вы подписаны.")
+            Text("Войдите через SoundCloud в настройках, чтобы слушать свежие релизы и репосты от артистов, на которых вы подписаны.")
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
