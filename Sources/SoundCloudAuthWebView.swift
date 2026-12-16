@@ -126,6 +126,7 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
 
         config.websiteDataStore = dataStore
         config.allowsInlineMediaPlayback = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
         // JS-перехватчик Authorization: OAuth ... в fetch/XHR и document.cookie (резервный канал к WKHTTPCookieStore)
         let hookJS = """
@@ -175,6 +176,7 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         // Мобильный Safari UA, чтобы работали стандартный вход SoundCloud, Google и Apple
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
@@ -196,12 +198,13 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
 
     // MARK: - Coordinator (WKNavigationDelegate + WKScriptMessageHandler + WKHTTPCookieStore polling)
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver {
         @Binding var isLoading: Bool
         @Binding var currentHost: String
         let onTokenFound: (String) -> Void
 
         private weak var webView: WKWebView?
+        private var popupWebViews: [WKWebView] = []
         private var cookieTimer: Timer?
         private var captured = false
 
@@ -227,7 +230,36 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         func detach() {
             cookieTimer?.invalidate()
             cookieTimer = nil
+            for popup in popupWebViews {
+                popup.removeFromSuperview()
+            }
+            popupWebViews.removeAll()
             webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
+        }
+
+        // Поддержка всплывающих OAuth-окон (Continue with Google / Apple / Facebook)
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            let popup = WKWebView(frame: webView.bounds, configuration: configuration)
+            popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            popup.customUserAgent = webView.customUserAgent
+            webView.addSubview(popup)
+            popupWebViews.append(popup)
+            return popup
+        }
+
+        func webViewDidClose(_ webView: WKWebView) {
+            if let idx = popupWebViews.firstIndex(where: { $0 === webView }) {
+                popupWebViews.remove(at: idx)
+                webView.removeFromSuperview()
+            }
+            inspectCookies()
         }
 
         func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {

@@ -39,7 +39,8 @@ async fn open_soundcloud_login(
         .title("Вход в SoundCloud — Cloud X")
         .inner_size(480.0, 700.0)
         .center()
-        .resizable(true);
+        .resizable(true)
+        .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Allow);
 
     if cfg.proxy_enabled && !cfg.proxy_host.trim().is_empty() && cfg.proxy_port > 0 {
         let scheme = if cfg.proxy_type.to_lowercase() == "http" {
