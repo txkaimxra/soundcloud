@@ -225,6 +225,9 @@ final class RemoteConnectManager: ObservableObject {
     private var lastRemoteVolumeSentAt: Date = .distantPast
     private var volumeLockUntil: Date = .distantPast
     private var pendingRemoteVolume: Double? = nil
+    private var playStateLockUntil: Date = .distantPast
+    private var expectedRemotePlaying: Bool? = nil
+    private var cloudUseDirectFirst: Bool = true
     private var lastSubscribedAccountRoom: String? = nil
     private var cancellables = Set<AnyCancellable>()
     private var isStarted: Bool = false
@@ -422,7 +425,8 @@ final class RemoteConnectManager: ObservableObject {
                 let urlStr = self.cloudBrokers[self.brokerIndex % self.cloudBrokers.count]
                 guard let url = URL(string: urlStr) else { break }
 
-                let session = ProxyURLSessionManager.shared.session
+                // Сначала пробуем напрямую (без лишнего пинга через прокси приложения), при ошибке — через прокси
+                let session = self.cloudUseDirectFirst ? self.directLANSession : ProxyURLSessionManager.shared.session
                 let ws = session.webSocketTask(with: url, protocols: ["mqtt"])
                 self.cloudWSTask = ws
                 ws.resume()
@@ -474,8 +478,13 @@ final class RemoteConnectManager: ObservableObject {
                     self.isCloudConnected = false
                     self.cloudPingTask?.cancel()
                     ws.cancel(with: .goingAway, reason: nil)
-                    self.brokerIndex = (self.brokerIndex + 1) % self.cloudBrokers.count
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    if ProxyURLSessionManager.shared.isEnabled {
+                        self.cloudUseDirectFirst.toggle()
+                    }
+                    if self.cloudUseDirectFirst {
+                        self.brokerIndex = (self.brokerIndex + 1) % self.cloudBrokers.count
+                    }
+                    try? await Task.sleep(nanoseconds: 1_800_000_000)
                 }
             }
         }
@@ -731,6 +740,16 @@ final class RemoteConnectManager: ObservableObject {
 
         let isLANActive = viaLAN || (existingIdx.map { availableDevices[$0].isDirectLANConnected } ?? false)
 
+        var effectivePlaying = isPlaying
+        if let expected = expectedRemotePlaying {
+            if isPlaying == expected || Date() >= playStateLockUntil {
+                expectedRemotePlaying = nil
+                playStateLockUntil = .distantPast
+            } else {
+                effectivePlaying = expected
+            }
+        }
+
         let updated = RemotePCDevice(
             id: existingIdx.map { availableDevices[$0].id } ?? roomKey,
             roomKey: roomKey,
@@ -741,7 +760,7 @@ final class RemoteConnectManager: ObservableObject {
             isDirectLANConnected: isLANActive,
             currentTrack: decodedTrack,
             upcomingTracks: decodedUpcoming,
-            isPlaying: isPlaying,
+            isPlaying: effectivePlaying,
             position: position,
             duration: duration,
             volume: volume,
@@ -1029,6 +1048,15 @@ final class RemoteConnectManager: ObservableObject {
         isControllingRemote = false
         activeDeviceID = nil
         AudioPlayerManager.shared.refreshAfterRemoteDisconnect()
+    }
+
+    func lockOptimisticPlayState(_ playing: Bool) {
+        expectedRemotePlaying = playing
+        playStateLockUntil = Date().addingTimeInterval(1.5)
+        if let idx = availableDevices.firstIndex(where: { $0.id == activeDeviceID }) {
+            availableDevices[idx].isPlaying = playing
+        }
+        syncSilentKeepAlive(isPlaying: playing)
     }
 
     func setRemoteVolume(_ vol: Double, live: Bool) {

@@ -168,6 +168,55 @@ html, body {
   flex-direction: column;
   padding: 12px 10px 10px;
   gap: 10px;
+  transition: width 0.24s var(--ease), padding 0.24s var(--ease);
+}
+.sidebar.collapsed {
+  width: 66px;
+  padding: 12px 8px 10px;
+}
+.sidebar.collapsed .sidebar-search {
+  justify-content: center;
+  cursor: pointer;
+}
+.sidebar.collapsed .sidebar-search .search-ico {
+  position: static;
+  pointer-events: auto;
+  color: var(--text-secondary);
+}
+.sidebar.collapsed .sidebar-search input {
+  display: none;
+}
+.sidebar.collapsed .sidebar-search {
+  height: 34px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.sidebar.collapsed .side-section-label,
+.sidebar.collapsed .side-section-head {
+  display: none;
+}
+.sidebar.collapsed .side-item {
+  justify-content: center;
+  padding: 0;
+  height: 40px;
+  min-height: 40px;
+}
+.sidebar.collapsed .side-item span {
+  display: none;
+}
+.sidebar.collapsed .side-pl-cover {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+}
+.sidebar.collapsed .account-pill {
+  justify-content: center;
+  padding: 6px 0;
+}
+.sidebar.collapsed .account-meta,
+.sidebar.collapsed .account-gear {
+  display: none;
 }
 
 .sidebar-search {
@@ -1359,6 +1408,12 @@ html, body {
   font-weight: 700;
   color: #FFF;
   padding: 10px 6px;
+}
+.np-lyrics .lyric-line.plain-line {
+  --lyric-rest-opacity: 0.92;
+  --lyric-rest-blur: 0px;
+  filter: none;
+  opacity: 0.92;
 }
 
 /* Modals (Smooth scale + fade) */

@@ -151,6 +151,7 @@ struct SettingsSheetView: View {
                         .padding(.vertical, 4)
                     }
                 }
+                .listRowBackground(theme.cardBackground(in: systemScheme))
 
                 // Основные категории
                 Section {
@@ -196,6 +197,7 @@ struct SettingsSheetView: View {
                         )
                     }
                 }
+                .listRowBackground(theme.cardBackground(in: systemScheme))
 
                 // Оформление, Звук, Память
                 Section {
@@ -232,6 +234,7 @@ struct SettingsSheetView: View {
                         )
                     }
                 }
+                .listRowBackground(theme.cardBackground(in: systemScheme))
 
                 // О приложении (в самом низу)
                 Section {
@@ -249,10 +252,10 @@ struct SettingsSheetView: View {
                     Text("Cloud X \(Bundle.main.cloudXVersionString) • Чистый динамический диапазон без нормализации громкости.")
                         .padding(.top, 4)
                 }
+                .listRowBackground(theme.cardBackground(in: systemScheme))
             }
             .scrollContentBackground(.hidden)
             .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-            .listRowBackground(theme.cardBackground(in: systemScheme))
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -439,10 +442,10 @@ private struct AccountSettingsSubView: View {
             } footer: {
                 Text("Авторизация проходит напрямую через страницу SoundCloud. Токен хранится в защищённой связке ключей iOS Keychain.")
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Аккаунт")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showWebAuthSheet) {
@@ -560,10 +563,10 @@ private struct NetworkSettingsSubView: View {
             } footer: {
                 Text("Через встроенный прокси работают окно входа SoundCloud, запросы к API, обложки и потоковое воспроизведение аудио.")
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Сеть и прокси")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -651,6 +654,7 @@ private struct AppearanceSettingsSubView: View {
                     }
                 }
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
 
             Section("Тема и акцент") {
                 Picker("Тема интерфейса", selection: $theme.themeMode) {
@@ -716,6 +720,7 @@ private struct AppearanceSettingsSubView: View {
 
                 ColorPicker("Свой цвет акцента", selection: $theme.customColor, supportsOpacity: false)
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
 
             Section("Полноэкранный плеер") {
                 Picker("Стиль обложки", selection: $theme.artworkStyle) {
@@ -730,10 +735,10 @@ private struct AppearanceSettingsSubView: View {
                     }
                 }
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Оформление")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -812,10 +817,10 @@ private struct AudioSettingsSubView: View {
             } footer: {
                 Text("Нормализация громкости отключена — музыка воспроизводится с полным динамическим диапазоном.")
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Звук и эквалайзер")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showEqualizerSheet) {
@@ -882,10 +887,10 @@ private struct StorageSettingsSubView: View {
                 }
                 .disabled(cache.totalCacheBytes == 0 && cache.cachedRecords.isEmpty)
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Память и кэш")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -979,11 +984,11 @@ struct CachedTracksListView: View {
                 } header: {
                     Text("Всего: \(cache.formattedCacheSize)")
                 }
+                .listRowBackground(theme.cardBackground(in: systemScheme))
             }
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Закэшированные треки")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1055,6 +1060,7 @@ private struct AboutSettingsSubView: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 2)
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
 
             Section("Сведения о сборке") {
                 HStack {
@@ -1078,6 +1084,7 @@ private struct AboutSettingsSubView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
 
             Section("Исходный код") {
                 Link(destination: githubURL) {
@@ -1091,10 +1098,10 @@ private struct AboutSettingsSubView: View {
                     }
                 }
             }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("О приложении")
         .navigationBarTitleDisplayMode(.inline)
     }

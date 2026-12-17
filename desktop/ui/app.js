@@ -2876,6 +2876,27 @@ async function init() {
     }
   });
 
+  // Sidebar collapse / expand toggle
+  const sidebarEl = document.querySelector(".sidebar");
+  const toggleSidebarBtn = document.getElementById("btn-toggle-sidebar");
+  const applySidebarCollapsed = (collapsed) => {
+    sidebarEl?.classList.toggle("collapsed", collapsed);
+    toggleSidebarBtn?.classList.toggle("active", collapsed);
+    try { localStorage.setItem("cloudx_sidebar_collapsed", collapsed ? "1" : "0"); } catch {}
+  };
+  if (localStorage.getItem("cloudx_sidebar_collapsed") === "1") {
+    applySidebarCollapsed(true);
+  }
+  toggleSidebarBtn?.addEventListener("click", () => {
+    applySidebarCollapsed(!sidebarEl?.classList.contains("collapsed"));
+  });
+  document.querySelector(".sidebar-search")?.addEventListener("click", () => {
+    if (sidebarEl?.classList.contains("collapsed")) {
+      applySidebarCollapsed(false);
+      setTimeout(() => document.getElementById("sidebar-search-input")?.focus(), 180);
+    }
+  });
+
   // Sidebar routes
   document.querySelectorAll(".side-item[data-route]").forEach((b) => {
     b.addEventListener("click", () => navigate({ type: b.dataset.route }));

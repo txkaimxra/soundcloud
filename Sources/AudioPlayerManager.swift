@@ -934,6 +934,7 @@ final class AudioPlayerManager: ObservableObject {
         guard currentTrack != nil else { return }
         if RemoteConnectManager.shared.isControllingRemote {
             isPlaying = true
+            RemoteConnectManager.shared.lockOptimisticPlayState(true)
             RemoteConnectManager.shared.sendAction("play")
             updateNowPlayingInfo()
             return
@@ -982,6 +983,7 @@ final class AudioPlayerManager: ObservableObject {
     func pause() {
         if RemoteConnectManager.shared.isControllingRemote {
             isPlaying = false
+            RemoteConnectManager.shared.lockOptimisticPlayState(false)
             RemoteConnectManager.shared.sendAction("pause")
             updateNowPlayingInfo()
             return
