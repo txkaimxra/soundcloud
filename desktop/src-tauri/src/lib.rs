@@ -37,9 +37,10 @@ async fn open_soundcloud_login(
 
     let mut builder = WebviewWindowBuilder::new(&app, "sc-auth", WebviewUrl::External(sign_in_url))
         .title("Вход в SoundCloud — Cloud X")
-        .inner_size(480.0, 700.0)
+        .inner_size(500.0, 720.0)
         .center()
         .resizable(true)
+        .incognito(true)
         .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Allow);
 
     if cfg.proxy_enabled && !cfg.proxy_host.trim().is_empty() && cfg.proxy_port > 0 {

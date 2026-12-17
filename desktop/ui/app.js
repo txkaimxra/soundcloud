@@ -1455,6 +1455,11 @@ async function renderCurrentView() {
     return;
   }
 
+  if (v.type === "stats") {
+    renderStatsPage(main);
+    return;
+  }
+
   if (v.type === "home") {
     main.innerHTML = `
       <h1 class="page-title">Главная</h1>
@@ -2163,10 +2168,11 @@ function openSettingsModal() {
   document.getElementById("modal-settings").classList.add("open");
 }
 
-// Listening Stats (Week / Month / All Time + Favorite Track)
+// Listening Stats (Week / Month / All Time + Wrapped/Replay Page)
 const STATS_STORAGE_KEY = "cloudx_listening_stats_v1";
 const statsRuntime = {
   store: null,
+  selectedPeriod: "week",
   lastTrackId: null,
   lastPosSec: 0,
   sessionSec: 0,
@@ -2183,6 +2189,7 @@ function loadListeningStats() {
       if (parsed && typeof parsed === "object") {
         statsRuntime.store = {
           daily: parsed.daily || {},
+          dailyTracks: parsed.dailyTracks || {},
           totalSec: Number(parsed.totalSec) || 0,
           totalPlays: Number(parsed.totalPlays) || 0,
           tracks: parsed.tracks || {},
@@ -2191,7 +2198,7 @@ function loadListeningStats() {
       }
     }
   } catch {}
-  statsRuntime.store = { daily: {}, totalSec: 0, totalPlays: 0, tracks: {} };
+  statsRuntime.store = { daily: {}, dailyTracks: {}, totalSec: 0, totalPlays: 0, tracks: {} };
   return statsRuntime.store;
 }
 
@@ -2229,6 +2236,10 @@ function recordListeningProgress(track, currentSec) {
   statsRuntime.sessionSec += delta;
 
   const tid = String(track.id);
+  if (!st.dailyTracks[dayKey]) st.dailyTracks[dayKey] = {};
+  if (!st.dailyTracks[dayKey][tid]) st.dailyTracks[dayKey][tid] = { plays: 0, sec: 0 };
+  st.dailyTracks[dayKey][tid].sec += delta;
+
   const rec = st.tracks[tid] || {
     id: track.id,
     title: track.title || "Без названия",
@@ -2236,16 +2247,19 @@ function recordListeningProgress(track, currentSec) {
     cover: artworkUrl(track.artwork_url, track.user) || "",
     plays: 0,
     sec: 0,
+    lastAt: Date.now(),
   };
   rec.title = track.title || rec.title;
   rec.artist = track.user?.username || rec.artist;
   const cov = artworkUrl(track.artwork_url, track.user);
   if (cov) rec.cover = cov;
   rec.sec += delta;
+  rec.lastAt = Date.now();
 
   if (!statsRuntime.playCounted && statsRuntime.sessionSec >= 10) {
     statsRuntime.playCounted = true;
     rec.plays += 1;
+    st.dailyTracks[dayKey][tid].plays += 1;
     st.totalPlays += 1;
   }
   st.tracks[tid] = rec;
@@ -2274,38 +2288,302 @@ function ruPlaysLabel(n) {
   return `${n} раз`;
 }
 
+function ruMinutesWord(n) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return "минута";
+  if (m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14)) return "минуты";
+  return "минут";
+}
+
+function computePeriodStats(period) {
+  saveListeningStats();
+  const st = loadListeningStats();
+  const now = new Date();
+  const weekdays = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+
+  const dailyBars = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const k = statsTodayKey(d);
+    dailyBars.push({
+      key: k,
+      label: weekdays[d.getDay()],
+      sec: st.daily[k] || 0,
+      isToday: i === 0,
+    });
+  }
+
+  let totalSec = 0;
+  let totalPlays = 0;
+  let tracksList = [];
+
+  if (period === "all") {
+    totalSec = st.totalSec || 0;
+    totalPlays = st.totalPlays || 0;
+    tracksList = Object.values(st.tracks || {})
+      .filter((t) => (t.plays || 0) > 0 || (t.sec || 0) >= 10)
+      .map((t) => ({ ...t }));
+  } else {
+    const days = period === "week" ? 7 : 30;
+    const agg = {};
+    for (let i = 0; i < days; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const k = statsTodayKey(d);
+      totalSec += st.daily[k] || 0;
+      const dayMap = st.dailyTracks?.[k];
+      if (dayMap) {
+        for (const [tid, entry] of Object.entries(dayMap)) {
+          if (!agg[tid]) agg[tid] = { plays: 0, sec: 0 };
+          agg[tid].plays += entry.plays || 0;
+          agg[tid].sec += entry.sec || 0;
+          totalPlays += entry.plays || 0;
+        }
+      }
+    }
+    if (Object.keys(agg).length === 0 && totalSec > 0) {
+      const cutoff = Date.now() - days * 86400 * 1000;
+      for (const [tid, t] of Object.entries(st.tracks || {})) {
+        if ((t.lastAt || 0) >= cutoff) {
+          agg[tid] = { plays: t.plays || 0, sec: t.sec || 0 };
+          totalPlays += t.plays || 0;
+        }
+      }
+    }
+    for (const [tid, a] of Object.entries(agg)) {
+      const meta = st.tracks?.[tid];
+      if (!meta || (a.plays <= 0 && a.sec < 10)) continue;
+      tracksList.push({
+        id: meta.id,
+        title: meta.title,
+        artist: meta.artist,
+        cover: meta.cover || "",
+        plays: a.plays,
+        sec: a.sec,
+      });
+    }
+  }
+
+  tracksList.sort((a, b) => (b.plays - a.plays) || (b.sec - a.sec));
+
+  const artistMap = {};
+  for (const t of tracksList) {
+    if (!t.artist) continue;
+    if (!artistMap[t.artist]) artistMap[t.artist] = { name: t.artist, sec: 0, plays: 0, cover: t.cover || "" };
+    artistMap[t.artist].sec += t.sec || 0;
+    artistMap[t.artist].plays += Math.max(1, t.plays || 0);
+    if (!artistMap[t.artist].cover && t.cover) artistMap[t.artist].cover = t.cover;
+  }
+  const topArtists = Object.values(artistMap).sort((a, b) => b.sec - a.sec).slice(0, 4);
+
+  return {
+    period,
+    totalSec,
+    totalMins: Math.floor(totalSec / 60),
+    totalPlays,
+    uniqueTracks: tracksList.length,
+    topTracks: tracksList.slice(0, 5),
+    topArtists,
+    dailyBars,
+  };
+}
+
+function findPlayableTrackById(id) {
+  const numId = Number(id);
+  return (
+    state.likes.find((t) => t.id === numId) ||
+    state.stream.find((t) => t.id === numId) ||
+    state.queue.find((t) => t.id === numId) ||
+    null
+  );
+}
+
+function renderStatsPage(main) {
+  const period = statsRuntime.selectedPeriod || "week";
+  const snap = computePeriodStats(period);
+  const periodMeta = {
+    week: { title: "Неделя", sub: "За последние 7 дней" },
+    month: { title: "Месяц", sub: "За последние 30 дней" },
+    all: { title: "Всё время", sub: "За всё время в Cloud X" },
+  }[period];
+
+  const fav = snap.topTracks[0] || null;
+  let heroHtml = "";
+  if (fav) {
+    const canPlay = !!findPlayableTrackById(fav.id);
+    heroHtml = `
+      <div class="wrapped-hero">
+        ${fav.cover ? `<div class="wrapped-hero-bg" style="background-image:url('${esc(fav.cover)}')"></div>` : `<div class="wrapped-hero-bg wrapped-hero-bg-fallback"></div>`}
+        <div class="wrapped-hero-shade"></div>
+        <div class="wrapped-hero-inner">
+          <div class="wrapped-badge">#1 НА РЕПИТЕ • ${esc(periodMeta.title.toUpperCase())}</div>
+          <div class="wrapped-hero-row">
+            ${fav.cover ? `<img class="wrapped-hero-cover" src="${esc(fav.cover)}" alt="" />` : `<div class="wrapped-hero-cover"></div>`}
+            <div class="wrapped-hero-meta">
+              <div class="wrapped-hero-title">${esc(fav.title)}</div>
+              <div class="wrapped-hero-artist">${esc(fav.artist)}</div>
+              <div class="wrapped-hero-pills">
+                <span class="wrapped-pill-strong">${esc(ruPlaysLabel(Math.max(1, fav.plays)))}</span>
+                <span class="wrapped-pill-soft">${esc(formatListeningDuration(fav.sec))}</span>
+              </div>
+              ${canPlay ? `<button class="wrapped-play-btn" data-play-stat-id="${fav.id}">▶ Включить трек</button>` : ""}
+            </div>
+          </div>
+        </div>
+      </div>`;
+  } else {
+    heroHtml = `
+      <div class="wrapped-empty">
+        <div class="wrapped-empty-title">Твои итоги — ${esc(periodMeta.title.toLowerCase())}</div>
+        <div class="wrapped-empty-sub">Включай треки в Cloud X — здесь появятся твой главный трек на репите, минуты музыки, график активности и Топ-5.</div>
+      </div>`;
+  }
+
+  const maxDaySec = Math.max(60, ...snap.dailyBars.map((b) => b.sec));
+  const barsHtml = snap.dailyBars
+    .map((b) => {
+      const mins = Math.floor(b.sec / 60);
+      const pct = Math.max(8, Math.min(100, Math.round((b.sec / maxDaySec) * 100)));
+      const peak = b.isToday || b.sec >= maxDaySec * 0.99;
+      return `
+        <div class="wrapped-bar-col">
+          <div class="wrapped-bar-min">${mins > 0 ? mins : ""}</div>
+          <div class="wrapped-bar-track">
+            <div class="wrapped-bar-fill ${peak ? "peak" : ""}" style="height:${pct}%"></div>
+          </div>
+          <div class="wrapped-bar-day ${b.isToday ? "today" : ""}">${esc(b.label)}</div>
+        </div>`;
+    })
+    .join("");
+
+  const maxTrackScore = snap.topTracks.length
+    ? Math.max(1, Math.max(1, snap.topTracks[0].plays) * 100 + snap.topTracks[0].sec)
+    : 1;
+  const topTracksHtml = snap.topTracks.length
+    ? `
+      <div class="section-header"><h2>Топ треков</h2></div>
+      <div class="wrapped-top-list">
+        ${snap.topTracks
+          .map((t, i) => {
+            const score = Math.max(1, t.plays) * 100 + t.sec;
+            const pct = Math.max(12, Math.min(100, Math.round((score / maxTrackScore) * 100)));
+            return `
+              <div class="wrapped-top-row" data-play-stat-id="${t.id}">
+                <div class="wrapped-rank ${i === 0 ? "top1" : ""}">${i + 1}</div>
+                ${t.cover ? `<img class="wrapped-row-cover" src="${esc(t.cover)}" alt="" />` : `<div class="wrapped-row-cover"></div>`}
+                <div class="wrapped-row-info">
+                  <div class="wrapped-row-title">${esc(t.title)}</div>
+                  <div class="wrapped-row-artist">${esc(t.artist)}</div>
+                  <div class="wrapped-row-bar"><span style="width:${pct}%"></span></div>
+                </div>
+                <div class="wrapped-row-right">
+                  <div class="wrapped-row-plays">×${Math.max(1, t.plays)}</div>
+                  <div class="wrapped-row-time">${esc(formatListeningDuration(t.sec))}</div>
+                </div>
+              </div>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+
+  const topArtistsHtml = snap.topArtists.length
+    ? `
+      <div class="section-header"><h2>Топ артистов</h2></div>
+      <div class="wrapped-artists-grid">
+        ${snap.topArtists
+          .map(
+            (a, i) => `
+              <div class="wrapped-artist-card">
+                ${a.cover ? `<img class="wrapped-artist-ava" src="${esc(a.cover)}" alt="" />` : `<div class="wrapped-artist-ava"></div>`}
+                <div class="wrapped-artist-meta">
+                  <div class="wrapped-artist-name">#${i + 1} ${esc(a.name)}</div>
+                  <div class="wrapped-artist-sub">${esc(formatListeningDuration(a.sec))} • ${esc(ruPlaysLabel(a.plays))}</div>
+                </div>
+              </div>`
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  main.innerHTML = `
+    <div class="wrapped-header">
+      <h1 class="page-title" style="margin:0">Статистика</h1>
+      <div class="wrapped-header-right">
+        <div class="wrapped-seg">
+          <button class="wrapped-seg-btn ${period === "week" ? "active" : ""}" data-wperiod="week">Неделя</button>
+          <button class="wrapped-seg-btn ${period === "month" ? "active" : ""}" data-wperiod="month">Месяц</button>
+          <button class="wrapped-seg-btn ${period === "all" ? "active" : ""}" data-wperiod="all">Всё время</button>
+        </div>
+        <button id="btn-wrapped-reset" class="btn-secondary" style="height:34px;padding:0 13px;font-size:12.5px">Сбросить</button>
+      </div>
+    </div>
+
+    ${heroHtml}
+
+    <div class="wrapped-metrics-grid">
+      <div class="wrapped-metric-big">
+        <div class="wrapped-metric-kicker">${esc(periodMeta.sub.toUpperCase())}</div>
+        <div class="wrapped-metric-num-row">
+          <span class="wrapped-big-num">${snap.totalMins}</span>
+          <span class="wrapped-big-unit">${esc(ruMinutesWord(snap.totalMins))}</span>
+        </div>
+        <div class="wrapped-metric-foot">${snap.totalMins >= 60 ? `Это ${esc(formatListeningDuration(snap.totalSec))} чистой музыки` : "Слушайте треки — счётчик обновляется автоматически"}</div>
+      </div>
+      <div class="wrapped-metric-small">
+        <div class="wrapped-metric-label">Прослушиваний</div>
+        <div class="wrapped-small-num">${snap.totalPlays}</div>
+      </div>
+      <div class="wrapped-metric-small">
+        <div class="wrapped-metric-label">Разных треков</div>
+        <div class="wrapped-small-num">${snap.uniqueTracks}</div>
+      </div>
+    </div>
+
+    <div class="wrapped-activity-card">
+      <div class="wrapped-activity-head">
+        <span>Активность за 7 дней</span>
+        <span class="wrapped-activity-unit">мин / день</span>
+      </div>
+      <div class="wrapped-bars">${barsHtml}</div>
+    </div>
+
+    ${topTracksHtml}
+    ${topArtistsHtml}
+  `;
+
+  main.querySelectorAll("[data-wperiod]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      statsRuntime.selectedPeriod = btn.dataset.wperiod;
+      renderStatsPage(main);
+    });
+  });
+
+  main.querySelectorAll("[data-play-stat-id]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const tr = findPlayableTrackById(el.dataset.playStatId);
+      if (tr) playTrack(tr, [tr]);
+      else showToast("Трек не найден в текущей библиотеке");
+    });
+  });
+
+  document.getElementById("btn-wrapped-reset")?.addEventListener("click", () => {
+    statsRuntime.store = { daily: {}, dailyTracks: {}, totalSec: 0, totalPlays: 0, tracks: {} };
+    statsRuntime.lastTrackId = null;
+    statsRuntime.sessionSec = 0;
+    statsRuntime.playCounted = false;
+    saveListeningStats();
+    renderStatsPage(main);
+    showToast("Статистика прослушивания сброшена");
+  });
+}
+
 function renderAccountStatsUI() {
   const box = document.getElementById("account-stats-box");
   if (!box) return;
-  saveListeningStats();
-  const st = loadListeningStats();
-
-  let weekSec = 0;
-  let monthSec = 0;
-  const now = new Date();
-  for (let i = 0; i < 30; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-    const val = st.daily[statsTodayKey(d)] || 0;
-    if (i < 7) weekSec += val;
-    monthSec += val;
-  }
-
-  const allTracks = Object.values(st.tracks || {});
-  allTracks.sort((a, b) => (b.plays - a.plays) || (b.sec - a.sec));
-  const fav = allTracks.find((t) => t.plays > 0 || t.sec >= 15) || null;
-
-  const artistMap = {};
-  for (const t of allTracks) {
-    if (t.artist) artistMap[t.artist] = (artistMap[t.artist] || 0) + (t.sec || 0);
-  }
-  let topArtist = null;
-  let topArtistSec = 0;
-  for (const [name, s] of Object.entries(artistMap)) {
-    if (s > topArtistSec) {
-      topArtistSec = s;
-      topArtist = name;
-    }
-  }
+  const w = computePeriodStats("week");
+  const m = computePeriodStats("month");
+  const a = computePeriodStats("all");
+  const fav = a.topTracks[0] || null;
 
   let favHtml = `<div class="field-hint" style="margin:0">Включайте треки — здесь появятся ваши минуты прослушивания и главный трек на репите.</div>`;
   if (fav) {
@@ -2321,27 +2599,22 @@ function renderAccountStatsUI() {
       </div>`;
   }
 
-  const artistHtml = topArtist && topArtistSec >= 15
-    ? `<div class="stats-artist-row"><span>Топ-артист</span><strong>${esc(topArtist)}</strong></div>`
-    : "";
-
   box.innerHTML = `
     <div class="stats-grid">
       <div class="stats-tile">
         <div class="stats-tile-label">За неделю</div>
-        <div class="stats-tile-val">${esc(formatListeningDuration(weekSec))}</div>
+        <div class="stats-tile-val">${esc(formatListeningDuration(w.totalSec))}</div>
       </div>
       <div class="stats-tile">
         <div class="stats-tile-label">За месяц</div>
-        <div class="stats-tile-val">${esc(formatListeningDuration(monthSec))}</div>
+        <div class="stats-tile-val">${esc(formatListeningDuration(m.totalSec))}</div>
       </div>
       <div class="stats-tile">
         <div class="stats-tile-label">Всё время</div>
-        <div class="stats-tile-val">${esc(formatListeningDuration(st.totalSec))}</div>
+        <div class="stats-tile-val">${esc(formatListeningDuration(a.totalSec))}</div>
       </div>
     </div>
     ${favHtml}
-    ${artistHtml}
   `;
 }
 
@@ -2771,14 +3044,9 @@ async function init() {
       if (target === "account") renderAccountStatsUI();
     });
   });
-  document.getElementById("btn-reset-stats")?.addEventListener("click", () => {
-    statsRuntime.store = { daily: {}, totalSec: 0, totalPlays: 0, tracks: {} };
-    statsRuntime.lastTrackId = null;
-    statsRuntime.sessionSec = 0;
-    statsRuntime.playCounted = false;
-    saveListeningStats();
-    renderAccountStatsUI();
-    showToast("Статистика прослушивания сброшена");
+  document.getElementById("btn-open-stats-page")?.addEventListener("click", () => {
+    document.getElementById("modal-settings").classList.remove("open");
+    navigate({ type: "stats" });
   });
   document.getElementById("btn-open-github")?.addEventListener("click", () => {
     invoke("open_external_url", { url: "https://github.com/txkaimxra/soundcloud" }).catch(() => {});

@@ -522,6 +522,17 @@ private struct AccountSettingsSubView: View {
                 }
                 .padding(.vertical, 6)
 
+                NavigationLink {
+                    ListeningStatsView()
+                } label: {
+                    HStack {
+                        Label("Открыть полную статистику", systemImage: "chart.bar.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(theme.accentColor)
+                        Spacer()
+                    }
+                }
+
                 if stats.allTimeSeconds > 0 {
                     Button(role: .destructive) {
                         showResetStatsConfirm = true

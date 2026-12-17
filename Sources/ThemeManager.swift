@@ -24,8 +24,8 @@ enum AppThemeMode: String, CaseIterable, Identifiable {
 
     var preferredColorScheme: ColorScheme? {
         switch self {
-        case .light: return .light
-        case .gray, .dark, .amoled: return .dark
+        case .light, .gray: return .light
+        case .dark, .amoled: return .dark
         case .system: return nil
         }
     }
@@ -268,8 +268,8 @@ final class ThemeManager: ObservableObject {
 
     func isDark(in systemScheme: ColorScheme) -> Bool {
         switch themeMode {
-        case .light: return false
-        case .gray, .dark, .amoled: return true
+        case .light, .gray: return false
+        case .dark, .amoled: return true
         case .system: return systemScheme == .dark
         }
     }
@@ -277,7 +277,7 @@ final class ThemeManager: ObservableObject {
     func backgroundColor(in systemScheme: ColorScheme) -> Color {
         switch themeMode {
         case .light: return Color(hex: 0xFFFFFF)
-        case .gray: return Color(hex: 0x1B1B1B)
+        case .gray: return Color(hex: 0xB1B1B1)
         case .dark: return Color(hex: 0x141416)
         case .amoled: return Color(hex: 0x000000)
         case .system: return systemScheme == .dark ? Color(hex: 0x000000) : Color(hex: 0xFFFFFF)
@@ -287,7 +287,7 @@ final class ThemeManager: ObservableObject {
     func cardBackground(in systemScheme: ColorScheme) -> Color {
         switch themeMode {
         case .light: return Color(hex: 0xF2F2F7)
-        case .gray: return Color(hex: 0x252525)
+        case .gray: return Color(hex: 0xBCBCBC)
         case .dark: return Color(hex: 0x1E1E22)
         case .amoled: return Color(hex: 0x121212)
         case .system: return systemScheme == .dark ? Color(hex: 0x121212) : Color(hex: 0xF2F2F7)
@@ -297,7 +297,7 @@ final class ThemeManager: ObservableObject {
     func elevatedBackground(in systemScheme: ColorScheme) -> Color {
         switch themeMode {
         case .light: return Color(hex: 0xFFFFFF)
-        case .gray: return Color(hex: 0x2C2C2E)
+        case .gray: return Color(hex: 0xC4C4C4)
         case .dark: return Color(hex: 0x26262A)
         case .amoled: return Color(hex: 0x1C1C1E)
         case .system: return systemScheme == .dark ? Color(hex: 0x1C1C1E) : Color(hex: 0xFFFFFF)

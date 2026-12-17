@@ -132,6 +132,18 @@ struct LibraryView: View {
                     .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
 
                     Divider().padding(.leading, 52)
+
+                    NavigationLink {
+                        ListeningStatsView()
+                    } label: {
+                        libraryCategoryRow(
+                            icon: "chart.bar.fill",
+                            title: "Статистика"
+                        )
+                    }
+                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.98))
+
+                    Divider().padding(.leading, 52)
                 }
 
                 // Секция «Недавно добавленное» — сетка 2 колонки (избранные альбомы + плейлисты карточками!)

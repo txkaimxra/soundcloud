@@ -32,6 +32,8 @@ struct SoundCloudAuthSheetView: View {
     @State private var isLoadingPage: Bool = true
     @State private var currentURLHost: String = "soundcloud.com"
     @State private var didCaptureToken: Bool = false
+    @State private var showManualTokenAlert: Bool = false
+    @State private var manualTokenInput: String = ""
 
     var body: some View {
         NavigationStack {
@@ -70,15 +72,38 @@ struct SoundCloudAuthSheetView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    if isLoadingPage {
-                        ProgressView()
-                            .scaleEffect(0.85)
-                    } else {
-                        Text(currentURLHost)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        if isLoadingPage {
+                            ProgressView()
+                                .scaleEffect(0.82)
+                        }
+                        Menu {
+                            Button {
+                                showManualTokenAlert = true
+                            } label: {
+                                Label("Ввести oauth_token вручную", systemImage: "key.fill")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 16, weight: .medium))
+                        }
                     }
                 }
+            }
+            .alert("Вход по токену", isPresented: $showManualTokenAlert) {
+                TextField("oauth_token (например 2-298489-...)", text: $manualTokenInput)
+                    .autocorrectionDisabled()
+                Button("Войти") {
+                    let cleaned = SoundCloudAPI.normalizeToken(manualTokenInput)
+                    if cleaned.count >= 8 {
+                        didCaptureToken = true
+                        onTokenExtracted(cleaned)
+                        dismiss()
+                    }
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Если Apple ID или Google не пускает во встроенном окне, можно войти по cookie oauth_token из браузера.")
             }
         }
     }
@@ -97,7 +122,8 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        let dataStore = WKWebsiteDataStore.default()
+        // Чистая изолированная сессия без старых cookies, чтобы окно не схлопывалось и OAuth шёл с нуля
+        let dataStore = WKWebsiteDataStore.nonPersistent()
 
         // Если в Cloud X включён встроенный прокси — направляем WKWebView через него (iOS 17+)
         let proxyMgr = ProxyURLSessionManager.shared
@@ -127,6 +153,9 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         config.websiteDataStore = dataStore
         config.allowsInlineMediaPlayback = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Нативный Safari-суффикс без подделки версии iOS (Apple ID / Google проверяют соответствие версии ОС)
+        config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
 
         // JS-перехватчик Authorization: OAuth ... в fetch/XHR и document.cookie (резервный канал к WKHTTPCookieStore)
         let hookJS = """
@@ -178,8 +207,6 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        // Мобильный Safari UA, чтобы работали стандартный вход SoundCloud, Google и Apple
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
 
         context.coordinator.attach(to: webView)
 
@@ -248,7 +275,6 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
             popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             popup.navigationDelegate = self
             popup.uiDelegate = self
-            popup.customUserAgent = webView.customUserAgent
             webView.addSubview(popup)
             popupWebViews.append(popup)
             return popup
