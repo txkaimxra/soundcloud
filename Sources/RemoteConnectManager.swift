@@ -105,15 +105,15 @@ private enum MQTTWire {
         let payload: Data
     }
 
-    /// Разбирает один или несколько MQTT-пакетов из бинарного WebSocket-фрейма
-    static func parsePackets(_ data: Data) -> (isConnAck: Bool, publishes: [IncomingPublish]) {
-        let bytes = Array(data)
+    /// Потоковый парсер MQTT: извлекает все полные пакеты из накопительного буфера, оставляя неполный хвост
+    static func drainPackets(from buffer: inout [UInt8]) -> (isConnAck: Bool, publishes: [IncomingPublish]) {
         var offset = 0
         var gotConnAck = false
         var pubs: [IncomingPublish] = []
 
-        while offset < bytes.count {
-            let header = bytes[offset]
+        while offset < buffer.count {
+            let packetStart = offset
+            let header = buffer[offset]
             let packetType = header >> 4
             let qos = (header >> 1) & 0x03
             offset += 1
@@ -121,8 +121,8 @@ private enum MQTTWire {
             var multiplier = 1
             var remLen = 0
             var validLen = false
-            while offset < bytes.count {
-                let encoded = Int(bytes[offset])
+            while offset < buffer.count {
+                let encoded = Int(buffer[offset])
                 offset += 1
                 remLen += (encoded & 127) * multiplier
                 if (encoded & 128) == 0 {
@@ -132,7 +132,11 @@ private enum MQTTWire {
                 multiplier *= 128
                 if multiplier > 128 * 128 * 128 { break }
             }
-            if !validLen || offset + remLen > bytes.count { break }
+            if !validLen || offset + remLen > buffer.count {
+                // Неполный пакет — ждём следующий WS-фрейм
+                offset = packetStart
+                break
+            }
 
             let bodyStart = offset
             let bodyEnd = offset + remLen
@@ -142,20 +146,32 @@ private enum MQTTWire {
                 gotConnAck = true
             } else if packetType == 3 {
                 if bodyStart + 2 <= bodyEnd {
-                    let topicLen = (Int(bytes[bodyStart]) << 8) | Int(bytes[bodyStart + 1])
+                    let topicLen = (Int(buffer[bodyStart]) << 8) | Int(buffer[bodyStart + 1])
                     var cursor = bodyStart + 2 + topicLen
                     if cursor <= bodyEnd,
-                       let topic = String(bytes: bytes[(bodyStart + 2)..<cursor], encoding: .utf8) {
+                       let topic = String(bytes: buffer[(bodyStart + 2)..<cursor], encoding: .utf8) {
                         if qos > 0 { cursor += 2 }
                         if cursor <= bodyEnd {
-                            let pl = Data(bytes[cursor..<bodyEnd])
+                            let pl = Data(buffer[cursor..<bodyEnd])
                             pubs.append(IncomingPublish(topic: topic, payload: pl))
                         }
                     }
                 }
             }
         }
+        if offset > 0 {
+            buffer.removeFirst(offset)
+        }
+        // Защита от переполнения буфера при мусоре
+        if buffer.count > 262_144 {
+            buffer.removeAll(keepingCapacity: false)
+        }
         return (gotConnAck, pubs)
+    }
+
+    static func parsePackets(_ data: Data) -> (isConnAck: Bool, publishes: [IncomingPublish]) {
+        var tmp = Array(data)
+        return drainPackets(from: &tmp)
     }
 }
 
@@ -325,6 +341,7 @@ final class RemoteConnectManager: ObservableObject {
     }
 
     private func handleAccountIdentityChanged() {
+        ListeningStatsManager.shared.switchAccount(userID: SoundCloudAPI.shared.currentUser?.id)
         let newRoom = accountRoomKey
         if newRoom != lastSubscribedAccountRoom {
             lastSubscribedAccountRoom = newRoom
@@ -336,6 +353,14 @@ final class RemoteConnectManager: ObservableObject {
     func refreshDiscovery() {
         ensureCloudConnected()
         triggerUDPDiscovery()
+        if isCloudConnected {
+            let rooms = subscribedRoomKeys
+            Task { @MainActor in
+                for r in rooms {
+                    await self.publishCloudCommand(room: r, dict: ["type": "cmd", "action": "ping", "phone_name": UIDevice.current.name])
+                }
+            }
+        }
         for dev in availableDevices {
             for ip in dev.lanIPs {
                 probeDirectLAN(ip: ip, port: dev.lanPort, fallbackRoom: dev.roomKey)
@@ -343,6 +368,15 @@ final class RemoteConnectManager: ObservableObject {
         }
         if !manualLANHost.isEmpty {
             probeDirectLAN(ip: manualLANHost, port: 43821, fallbackRoom: pinRoomKey ?? accountRoomKey ?? "lan_direct")
+        }
+    }
+
+    func publishLocalStatsToCloud() {
+        guard let acctRoom = accountRoomKey, isCloudConnected, let ws = cloudWSTask,
+              let payload = ListeningStatsManager.shared.exportCompactJSON() else { return }
+        let topic = "scplus/v1/\(acctRoom)/stats_ios"
+        Task {
+            try? await ws.send(.data(MQTTWire.publishPacket(topic: topic, payload: payload, retain: true)))
         }
     }
 
@@ -402,21 +436,36 @@ final class RemoteConnectManager: ObservableObject {
                     }
 
                     self.isCloudConnected = true
-                    let topics = rooms.map { "scplus/v1/\($0)/state" }
+                    var topics = rooms.map { "scplus/v1/\($0)/state" }
+                    if let acct = self.accountRoomKey {
+                        topics.append("scplus/v1/\(acct)/stats_pc")
+                    }
                     try await ws.send(.data(MQTTWire.subscribePacket(packetID: 1, topics: topics)))
 
                     self.startCloudPingLoop(for: ws)
 
-                    // Запрашиваем моментальный отклик ПК
+                    // Запрашиваем моментальный отклик ПК и публикуем свою статистику аккаунта
                     for r in rooms {
                         await self.publishCloudCommand(room: r, dict: ["type": "cmd", "action": "ping", "phone_name": UIDevice.current.name])
                     }
+                    self.publishLocalStatsToCloud()
 
+                    var recvBuffer: [UInt8] = []
                     while !Task.isCancelled {
                         let msg = try await ws.receive()
-                        if case .data(let d) = msg {
-                            let parsed = MQTTWire.parsePackets(d)
-                            for pub in parsed.publishes {
+                        switch msg {
+                        case .data(let d):
+                            recvBuffer.append(contentsOf: d)
+                        case .string(let s):
+                            recvBuffer.append(contentsOf: s.utf8)
+                        @unknown default:
+                            break
+                        }
+                        let parsed = MQTTWire.drainPackets(from: &recvBuffer)
+                        for pub in parsed.publishes {
+                            if pub.topic.hasSuffix("/stats_pc") {
+                                ListeningStatsManager.shared.applyRemoteStatsJSON(pub.payload)
+                            } else {
                                 self.handleIncomingStatePayload(pub.payload, topic: pub.topic, viaLAN: false)
                             }
                         }

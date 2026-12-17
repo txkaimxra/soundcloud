@@ -190,7 +190,10 @@
           <svg viewBox="0 0 20 20" width="17" height="17"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 12.5h15" stroke="currentColor" stroke-width="1.5"/><rect x="4.5" y="13.8" width="5.5" height="1.5" rx="0.7" fill="currentColor"/></svg>
         </button>
         <div class="volume-wrap">
-          <svg viewBox="0 0 20 20" width="15" height="15" class="vol-ico"><path d="M3.5 8v4h3.2l4.3 3.4V4.6L6.7 8H3.5zM14 7.4a4.2 4.2 0 0 1 0 5.2" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <button id="btn-mute" class="icon-btn-sm vol-mute-btn" title="Выключить / включить звук">
+            <svg id="vol-icon-on" viewBox="0 0 20 20" width="15" height="15" class="vol-ico"><path d="M3.5 8v4h3.2l4.3 3.4V4.6L6.7 8H3.5zM14 7.4a4.2 4.2 0 0 1 0 5.2" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg id="vol-icon-muted" class="hidden vol-ico" viewBox="0 0 20 20" width="15" height="15"><path d="M3.5 8v4h3.2l4.3 3.4V4.6L6.7 8H3.5z" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M13.5 7.5l4 5M17.5 7.5l-4 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
           <div id="volume-track" class="elastic-bar volume-bar" role="slider" aria-label="Громкость">
             <div class="elastic-bar-bg">
               <div id="volume-fill" class="elastic-bar-fill" style="transform:scaleX(0.85)"></div>
@@ -295,13 +298,6 @@
                 <button id="btn-sc-logout" class="btn-secondary hidden">Выйти из аккаунта</button>
               </div>
               <div class="field-hint" style="margin-top:12px">Если SoundCloud недоступен в вашей сети, сначала включите прокси во вкладке «Сеть и прокси».</div>
-            </section>
-            <section class="settings-group">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-                <h3 style="margin:0">Статистика прослушивания</h3>
-                <button id="btn-open-stats-page" class="btn-secondary" style="height:28px;padding:0 12px;font-size:12px">Открыть итоги →</button>
-              </div>
-              <div id="account-stats-box"></div>
             </section>
           </div>
 

@@ -377,6 +377,7 @@ async function bootstrapData() {
     const me = await invoke("sc_get_me");
     state.me = me;
     updateAccountPill();
+    switchListeningStatsAccount(me?.id || null);
     if (me?.id) {
       invoke("connect_set_user_id", { userId: Number(me.id) })
         .then((info) => {
@@ -388,6 +389,7 @@ async function bootstrapData() {
               connectCloudRelay();
             }
             broadcastConnectState(true);
+            publishLocalStatsToCloud();
           }
         })
         .catch(() => {});
@@ -2064,9 +2066,62 @@ bindElasticSlider(document.getElementById("scrubber-track"), handleScrubInput, h
 bindElasticSlider(document.getElementById("np-scrubber-track"), handleScrubInput, handleScrubCommit);
 
 let volumeSaveTimer = null;
+let isMuted = false;
+let volumeBeforeMute = 0.85;
+
+function updateMuteButtonUI() {
+  const onIcon = document.getElementById("vol-icon-on");
+  const offIcon = document.getElementById("vol-icon-muted");
+  const btn = document.getElementById("btn-mute");
+  const fill = document.getElementById("volume-fill");
+  onIcon?.classList.toggle("hidden", isMuted);
+  offIcon?.classList.toggle("hidden", !isMuted);
+  btn?.classList.toggle("active", isMuted);
+  if (fill) {
+    fill.style.opacity = isMuted ? "0.32" : "1";
+  }
+}
+
+function toggleMuteVolume() {
+  const currentSaved = Math.max(0, Math.min(1, state.config?.volume ?? audio.volume ?? 0.85));
+  if (!isMuted) {
+    volumeBeforeMute = currentSaved > 0.01 ? currentSaved : 0.5;
+    isMuted = true;
+    audio.muted = true;
+    if (state.playbackMode === "youtube" && ytPlayer && typeof ytPlayer.mute === "function") {
+      try { ytPlayer.mute(); } catch {}
+    }
+  } else {
+    isMuted = false;
+    audio.muted = false;
+    audio.volume = volumeBeforeMute;
+    if (state.config) state.config.volume = volumeBeforeMute;
+    if (state.playbackMode === "youtube" && ytPlayer) {
+      try {
+        if (typeof ytPlayer.unMute === "function") ytPlayer.unMute();
+        ytPlayer.setVolume(Math.round(volumeBeforeMute * 100));
+      } catch {}
+    }
+    const fill = document.getElementById("volume-fill");
+    if (fill) fill.style.transform = `scaleX(${volumeBeforeMute})`;
+  }
+  updateMuteButtonUI();
+  broadcastMiniState();
+  broadcastConnectState(true);
+}
+
 function setAppVolume(frac, persist = false) {
   const v = Math.max(0, Math.min(1, frac));
+  if (v > 0.001 && isMuted) {
+    isMuted = false;
+    audio.muted = false;
+    if (state.playbackMode === "youtube" && ytPlayer && typeof ytPlayer.unMute === "function") {
+      try { ytPlayer.unMute(); } catch {}
+    }
+    updateMuteButtonUI();
+  }
   audio.volume = v;
+  if (v > 0.01) volumeBeforeMute = v;
   if (state.config) state.config.volume = v;
   if (state.playbackMode === "youtube" && ytPlayer) {
     try { ytPlayer.setVolume(Math.round(v * 100)); } catch {}
@@ -2168,10 +2223,12 @@ function openSettingsModal() {
   document.getElementById("modal-settings").classList.add("open");
 }
 
-// Listening Stats (Week / Month / All Time + Wrapped/Replay Page)
-const STATS_STORAGE_KEY = "cloudx_listening_stats_v1";
+// Listening Stats (Week / Month / All Time + Wrapped/Replay Page + Cross-Device Sync)
+const STATS_LEGACY_KEY = "cloudx_listening_stats_v1";
 const statsRuntime = {
+  userId: null,
   store: null,
+  remoteStore: null,
   selectedPeriod: "week",
   lastTrackId: null,
   lastPosSec: 0,
@@ -2180,10 +2237,32 @@ const statsRuntime = {
   lastSavedAt: 0,
 };
 
+function statsLocalKey() {
+  return statsRuntime.userId ? `cloudx_stats_pc_${statsRuntime.userId}` : STATS_LEGACY_KEY;
+}
+function statsRemoteKey() {
+  return statsRuntime.userId ? `cloudx_stats_ios_${statsRuntime.userId}` : "cloudx_stats_ios_guest";
+}
+
+function switchListeningStatsAccount(userId) {
+  const norm = userId && Number(userId) > 0 ? String(userId) : null;
+  if (norm === statsRuntime.userId && statsRuntime.store) return;
+  saveListeningStats();
+  statsRuntime.userId = norm;
+  statsRuntime.store = null;
+  statsRuntime.remoteStore = null;
+  loadListeningStats();
+  if (state.currentView?.type === "stats") renderCurrentView();
+}
+
 function loadListeningStats() {
   if (statsRuntime.store) return statsRuntime.store;
   try {
-    const raw = localStorage.getItem(STATS_STORAGE_KEY);
+    let raw = localStorage.getItem(statsLocalKey());
+    if (!raw && statsLocalKey() !== STATS_LEGACY_KEY) {
+      raw = localStorage.getItem(STATS_LEGACY_KEY);
+      if (raw) localStorage.setItem(statsLocalKey(), raw);
+    }
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
@@ -2194,19 +2273,144 @@ function loadListeningStats() {
           totalPlays: Number(parsed.totalPlays) || 0,
           tracks: parsed.tracks || {},
         };
-        return statsRuntime.store;
       }
     }
+    const rRaw = localStorage.getItem(statsRemoteKey());
+    if (rRaw) {
+      const rParsed = JSON.parse(rRaw);
+      if (rParsed && typeof rParsed === "object") statsRuntime.remoteStore = rParsed;
+    }
   } catch {}
-  statsRuntime.store = { daily: {}, dailyTracks: {}, totalSec: 0, totalPlays: 0, tracks: {} };
+  if (!statsRuntime.store) {
+    statsRuntime.store = { daily: {}, dailyTracks: {}, totalSec: 0, totalPlays: 0, tracks: {} };
+  }
   return statsRuntime.store;
 }
 
 function saveListeningStats() {
   if (!statsRuntime.store) return;
   try {
-    localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(statsRuntime.store));
+    localStorage.setItem(statsLocalKey(), JSON.stringify(statsRuntime.store));
   } catch {}
+}
+
+function exportCompactStatsForCloud() {
+  const st = loadListeningStats();
+  const now = new Date();
+  const recentDaily = {};
+  const recentDailyTracks = {};
+  for (let i = 0; i < 30; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const k = statsTodayKey(d);
+    if (st.daily[k] > 0) recentDaily[k] = st.daily[k];
+    if (st.dailyTracks?.[k] && Object.keys(st.dailyTracks[k]).length) {
+      recentDailyTracks[k] = {};
+      for (const [tid, e] of Object.entries(st.dailyTracks[k])) {
+        recentDailyTracks[k][tid] = { plays: e.plays || 0, seconds: e.sec || 0 };
+      }
+    }
+  }
+  const topList = Object.values(st.tracks || {})
+    .sort((a, b) => (b.plays - a.plays) || (b.sec - a.sec))
+    .slice(0, 25);
+  const compactTracks = {};
+  for (const t of topList) {
+    compactTracks[String(t.id)] = {
+      id: Number(t.id),
+      title: t.title || "",
+      artist: t.artist || "",
+      artworkURL: t.cover || null,
+      playCount: t.plays || 0,
+      secondsListened: t.sec || 0,
+      lastPlayedAt: (t.lastAt ? t.lastAt / 1000 : Date.now() / 1000) - 978307200, // Apple ReferenceDate
+    };
+  }
+  return JSON.stringify({
+    dailySeconds: recentDaily,
+    dailyTrackStats: recentDailyTracks,
+    totalSeconds: st.totalSec || 0,
+    totalPlays: st.totalPlays || 0,
+    tracks: compactTracks,
+  });
+}
+
+function applyRemoteIosStatsPayload(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object") return;
+    const norm = {
+      daily: parsed.dailySeconds || {},
+      dailyTracks: {},
+      totalSec: Number(parsed.totalSeconds) || 0,
+      totalPlays: Number(parsed.totalPlays) || 0,
+      tracks: {},
+    };
+    for (const [day, map] of Object.entries(parsed.dailyTrackStats || {})) {
+      norm.dailyTracks[day] = {};
+      for (const [tid, e] of Object.entries(map || {})) {
+        norm.dailyTracks[day][tid] = { plays: Number(e.plays) || 0, sec: Number(e.seconds) || 0 };
+      }
+    }
+    for (const [tid, t] of Object.entries(parsed.tracks || {})) {
+      norm.tracks[tid] = {
+        id: Number(t.id),
+        title: t.title || "",
+        artist: t.artist || "",
+        cover: t.artworkURL || "",
+        plays: Number(t.playCount) || 0,
+        sec: Number(t.secondsListened) || 0,
+        lastAt: Date.now(),
+      };
+    }
+    statsRuntime.remoteStore = norm;
+    localStorage.setItem(statsRemoteKey(), JSON.stringify(norm));
+    if (state.currentView?.type === "stats") {
+      renderStatsPage(document.getElementById("main-content"));
+    }
+  } catch {}
+}
+
+function getMergedListeningStats() {
+  const local = loadListeningStats();
+  const rem = statsRuntime.remoteStore;
+  if (!rem) return local;
+  const out = {
+    daily: { ...local.daily },
+    dailyTracks: {},
+    totalSec: (local.totalSec || 0) + (rem.totalSec || 0),
+    totalPlays: (local.totalPlays || 0) + (rem.totalPlays || 0),
+    tracks: {},
+  };
+  for (const [d, s] of Object.entries(rem.daily || {})) {
+    out.daily[d] = (out.daily[d] || 0) + (Number(s) || 0);
+  }
+  const mergeDays = (src) => {
+    for (const [day, map] of Object.entries(src || {})) {
+      if (!out.dailyTracks[day]) out.dailyTracks[day] = {};
+      for (const [tid, e] of Object.entries(map || {})) {
+        if (!out.dailyTracks[day][tid]) out.dailyTracks[day][tid] = { plays: 0, sec: 0 };
+        out.dailyTracks[day][tid].plays += Number(e.plays) || 0;
+        out.dailyTracks[day][tid].sec += Number(e.sec) || 0;
+      }
+    }
+  };
+  mergeDays(local.dailyTracks);
+  mergeDays(rem.dailyTracks);
+
+  const mergeTracks = (src) => {
+    for (const [tid, t] of Object.entries(src || {})) {
+      if (!out.tracks[tid]) {
+        out.tracks[tid] = { ...t };
+      } else {
+        out.tracks[tid].plays += Number(t.plays) || 0;
+        out.tracks[tid].sec += Number(t.sec) || 0;
+        if (!out.tracks[tid].cover && t.cover) out.tracks[tid].cover = t.cover;
+      }
+    }
+  };
+  mergeTracks(local.tracks);
+  mergeTracks(rem.tracks);
+  return out;
 }
 
 function statsTodayKey(dateObj = new Date()) {
@@ -2265,9 +2469,10 @@ function recordListeningProgress(track, currentSec) {
   st.tracks[tid] = rec;
 
   const now = Date.now();
-  if (now - statsRuntime.lastSavedAt >= 10000) {
+  if (now - statsRuntime.lastSavedAt >= 12000) {
     statsRuntime.lastSavedAt = now;
     saveListeningStats();
+    publishLocalStatsToCloud();
   }
 }
 
@@ -2298,7 +2503,7 @@ function ruMinutesWord(n) {
 
 function computePeriodStats(period) {
   saveListeningStats();
-  const st = loadListeningStats();
+  const st = getMergedListeningStats();
   const now = new Date();
   const weekdays = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 
@@ -2568,55 +2773,19 @@ function renderStatsPage(main) {
 
   document.getElementById("btn-wrapped-reset")?.addEventListener("click", () => {
     statsRuntime.store = { daily: {}, dailyTracks: {}, totalSec: 0, totalPlays: 0, tracks: {} };
+    statsRuntime.remoteStore = null;
+    localStorage.removeItem(statsRemoteKey());
     statsRuntime.lastTrackId = null;
     statsRuntime.sessionSec = 0;
     statsRuntime.playCounted = false;
     saveListeningStats();
+    publishLocalStatsToCloud();
     renderStatsPage(main);
     showToast("Статистика прослушивания сброшена");
   });
 }
 
-function renderAccountStatsUI() {
-  const box = document.getElementById("account-stats-box");
-  if (!box) return;
-  const w = computePeriodStats("week");
-  const m = computePeriodStats("month");
-  const a = computePeriodStats("all");
-  const fav = a.topTracks[0] || null;
-
-  let favHtml = `<div class="field-hint" style="margin:0">Включайте треки — здесь появятся ваши минуты прослушивания и главный трек на репите.</div>`;
-  if (fav) {
-    favHtml = `
-      <div class="stats-fav-card">
-        ${fav.cover ? `<img class="stats-fav-cover" src="${esc(fav.cover)}" alt="" />` : `<div class="stats-fav-cover"></div>`}
-        <div class="stats-fav-meta">
-          <div class="stats-fav-tag">Любимый трек</div>
-          <div class="stats-fav-title">${esc(fav.title)}</div>
-          <div class="stats-fav-artist">${esc(fav.artist)}</div>
-        </div>
-        <div class="stats-fav-pill">${esc(ruPlaysLabel(Math.max(1, fav.plays)))}</div>
-      </div>`;
-  }
-
-  box.innerHTML = `
-    <div class="stats-grid">
-      <div class="stats-tile">
-        <div class="stats-tile-label">За неделю</div>
-        <div class="stats-tile-val">${esc(formatListeningDuration(w.totalSec))}</div>
-      </div>
-      <div class="stats-tile">
-        <div class="stats-tile-label">За месяц</div>
-        <div class="stats-tile-val">${esc(formatListeningDuration(m.totalSec))}</div>
-      </div>
-      <div class="stats-tile">
-        <div class="stats-tile-label">Всё время</div>
-        <div class="stats-tile-val">${esc(formatListeningDuration(a.totalSec))}</div>
-      </div>
-    </div>
-    ${favHtml}
-  `;
-}
+function renderAccountStatsUI() {}
 
 function buildEqUI() {
   const box = document.getElementById("eq-bands");
@@ -2723,6 +2892,7 @@ async function init() {
 
   // Player controls
   document.getElementById("btn-play").addEventListener("click", togglePlayPause);
+  document.getElementById("btn-mute")?.addEventListener("click", toggleMuteVolume);
   document.getElementById("btn-next").addEventListener("click", playNext);
   document.getElementById("btn-prev").addEventListener("click", playPrev);
   document.getElementById("np-play").addEventListener("click", togglePlayPause);
@@ -3227,21 +3397,21 @@ function mqttBuildPublish(topic, jsonStr, retain = false) {
   return concatBytes(new Uint8Array([retain ? 0x31 : 0x30, ...mqttVarLen(rem.length)]), rem);
 }
 
-function mqttParseFrame(buf) {
-  const bytes = new Uint8Array(buf);
+function mqttDrainBuffer(bufBytes) {
   let off = 0;
   let isConnAck = false;
   const publishes = [];
 
-  while (off < bytes.length) {
-    const hdr = bytes[off++];
+  while (off < bufBytes.length) {
+    const startPkt = off;
+    const hdr = bufBytes[off++];
     const type = hdr >> 4;
     const qos = (hdr >> 1) & 0x03;
     let mult = 1;
     let remLen = 0;
     let ok = false;
-    while (off < bytes.length) {
-      const eb = bytes[off++];
+    while (off < bufBytes.length) {
+      const eb = bufBytes[off++];
       remLen += (eb & 127) * mult;
       if ((eb & 128) === 0) {
         ok = true;
@@ -3249,7 +3419,10 @@ function mqttParseFrame(buf) {
       }
       mult *= 128;
     }
-    if (!ok || off + remLen > bytes.length) break;
+    if (!ok || off + remLen > bufBytes.length) {
+      off = startPkt;
+      break;
+    }
     const start = off;
     const end = off + remLen;
     off = end;
@@ -3257,19 +3430,20 @@ function mqttParseFrame(buf) {
     if (type === 2) {
       isConnAck = true;
     } else if (type === 3 && start + 2 <= end) {
-      const tLen = (bytes[start] << 8) | bytes[start + 1];
+      const tLen = (bufBytes[start] << 8) | bufBytes[start + 1];
       let cur = start + 2 + tLen;
       if (cur <= end) {
-        const topic = utf8Dec.decode(bytes.subarray(start + 2, cur));
+        const topic = utf8Dec.decode(bufBytes.subarray(start + 2, cur));
         if (qos > 0) cur += 2;
         if (cur <= end) {
-          const text = utf8Dec.decode(bytes.subarray(cur, end));
+          const text = utf8Dec.decode(bufBytes.subarray(cur, end));
           publishes.push({ topic, text });
         }
       }
     }
   }
-  return { isConnAck, publishes };
+  const rest = off > 0 ? bufBytes.slice(off) : bufBytes;
+  return { isConnAck, publishes, rest: rest.length > 262144 ? new Uint8Array(0) : rest };
 }
 
 function compactTrackForConnect(tr) {
@@ -3334,10 +3508,18 @@ function buildConnectStateObject(roomKey = null) {
     quality_badge: state.qualityBadge || "",
     track: compactTrackForConnect(tr),
     upcoming: state.queue
-      .slice(Math.max(0, state.currentIndex + 1), Math.max(0, state.currentIndex + 9))
+      .slice(Math.max(0, state.currentIndex + 1), Math.max(0, state.currentIndex + 4))
       .map(compactTrackForConnect)
       .filter(Boolean),
   };
+}
+
+function publishLocalStatsToCloud() {
+  const acct = connectRuntime.info?.acct_room;
+  if (!acct || !connectRuntime.cloudConnected || connectRuntime.ws?.readyState !== WebSocket.OPEN) return;
+  try {
+    connectRuntime.ws.send(mqttBuildPublish(`scplus/v1/${acct}/stats_pc`, exportCompactStatsForCloud(), true));
+  } catch {}
 }
 
 function maybeTickConnectBroadcast() {
@@ -3377,6 +3559,7 @@ async function handleIncomingRemoteCmd(cmd) {
   const act = cmd.action;
   if (act === "ping") {
     broadcastConnectState(true);
+    setTimeout(() => broadcastConnectState(true), 280);
     return;
   }
   if (act === "toggle") {
@@ -3481,15 +3664,22 @@ function connectCloudRelay() {
     ws.send(mqttBuildConnect(cid, `scplus/v1/${primaryRoom}/state`, willJson));
   };
 
+  let wsRecvBuf = new Uint8Array(0);
   ws.onmessage = (ev) => {
     if (!(ev.data instanceof ArrayBuffer)) return;
-    const parsed = mqttParseFrame(ev.data);
+    wsRecvBuf = concatBytes(wsRecvBuf, new Uint8Array(ev.data));
+    const parsed = mqttDrainBuffer(wsRecvBuf);
+    wsRecvBuf = parsed.rest;
     if (parsed.isConnAck) {
       connectRuntime.cloudConnected = true;
       updateConnectModalUI();
-      const cmdTopics = rooms.map((r) => `scplus/v1/${r}/cmd`);
-      ws.send(mqttBuildSubscribe(1, cmdTopics));
+      const subTopics = rooms.map((r) => `scplus/v1/${r}/cmd`);
+      if (connectRuntime.info?.acct_room) {
+        subTopics.push(`scplus/v1/${connectRuntime.info.acct_room}/stats_ios`);
+      }
+      ws.send(mqttBuildSubscribe(1, subTopics));
       broadcastConnectState(true);
+      publishLocalStatsToCloud();
 
       clearInterval(connectRuntime.pingTimer);
       connectRuntime.pingTimer = setInterval(() => {
@@ -3499,6 +3689,10 @@ function connectCloudRelay() {
       }, 20000);
     }
     for (const pub of parsed.publishes) {
+      if (pub.topic && pub.topic.endsWith("/stats_ios")) {
+        applyRemoteIosStatsPayload(pub.text);
+        continue;
+      }
       try {
         const cmd = JSON.parse(pub.text);
         handleIncomingRemoteCmd(cmd);

@@ -165,8 +165,8 @@ enum PlayerArtworkStyle: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .card: return "Карточка Apple Music"
-        case .fullBleed: return "На весь верх (Full-Bleed)"
+        case .card: return "Карточка"
+        case .fullBleed: return "На весь верх"
         }
     }
 }
@@ -179,8 +179,8 @@ enum PlayerScrubberStyle: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .appleBar: return "Полоса Apple Music"
-        case .soundcloudWaveform: return "Волна SoundCloud"
+        case .appleBar: return "Полоса"
+        case .soundcloudWaveform: return "Волна"
         }
     }
 }

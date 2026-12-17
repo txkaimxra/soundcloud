@@ -55,6 +55,7 @@ enum AppIconOption: String, CaseIterable, Identifiable {
 
 struct SettingsSheetView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var systemScheme
 
     @ObservedObject private var api = SoundCloudAPI.shared
     @ObservedObject private var proxy = ProxyURLSessionManager.shared
@@ -249,6 +250,9 @@ struct SettingsSheetView: View {
                         .padding(.top, 4)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+            .listRowBackground(theme.cardBackground(in: systemScheme))
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -338,9 +342,9 @@ private struct SettingsCategoryRow: View {
 // MARK: - Подэкран 1: Аккаунт SoundCloud
 
 private struct AccountSettingsSubView: View {
+    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var api = SoundCloudAPI.shared
     @ObservedObject private var theme = ThemeManager.shared
-    @ObservedObject private var stats = ListeningStatsManager.shared
 
     let onSignedIn: () -> Void
 
@@ -348,7 +352,6 @@ private struct AccountSettingsSubView: View {
     @State private var isAuthenticating: Bool = false
     @State private var authStatusMessage: String?
     @State private var authStatusIsError: Bool = false
-    @State private var showResetStatsConfirm: Bool = false
 
     var body: some View {
         Form {
@@ -436,125 +439,12 @@ private struct AccountSettingsSubView: View {
             } footer: {
                 Text("Авторизация проходит напрямую через страницу SoundCloud. Токен хранится в защищённой связке ключей iOS Keychain.")
             }
-
-            // Метрика прослушивания
-            Section {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        StatMetricTile(
-                            title: "За неделю",
-                            value: ListeningStatsManager.formatListeningTime(stats.weekSeconds),
-                            accent: theme.accentColor
-                        )
-                        StatMetricTile(
-                            title: "За месяц",
-                            value: ListeningStatsManager.formatListeningTime(stats.monthSeconds),
-                            accent: theme.accentColor
-                        )
-                        StatMetricTile(
-                            title: "Всё время",
-                            value: ListeningStatsManager.formatListeningTime(stats.allTimeSeconds),
-                            accent: theme.accentColor
-                        )
-                    }
-
-                    if let fav = stats.favoriteTrack {
-                        Divider()
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Label("Любимый трек", systemImage: "flame.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(theme.accentColor)
-                                Spacer()
-                                Text(ListeningStatsManager.russianPlays(max(1, fav.playCount)))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                            }
-
-                            HStack(spacing: 12) {
-                                ArtworkImageView(
-                                    url: fav.artworkURL.flatMap(URL.init(string:)),
-                                    trackId: fav.id,
-                                    cornerRadius: 10
-                                )
-                                .frame(width: 48, height: 48)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(fav.title)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(fav.artist)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                Text(ListeningStatsManager.formatListeningTime(fav.secondsListened))
-                                    .font(.system(size: 12, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    } else {
-                        Text("Включайте треки — здесь появятся ваши минуты прослушивания и главный трек на репите.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if let topArtist = stats.topArtistName {
-                        Divider()
-                        HStack {
-                            Label("Топ-артист", systemImage: "music.mic")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(topArtist)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
-
-                NavigationLink {
-                    ListeningStatsView()
-                } label: {
-                    HStack {
-                        Label("Открыть полную статистику", systemImage: "chart.bar.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(theme.accentColor)
-                        Spacer()
-                    }
-                }
-
-                if stats.allTimeSeconds > 0 {
-                    Button(role: .destructive) {
-                        showResetStatsConfirm = true
-                    } label: {
-                        Text("Сбросить статистику")
-                    }
-                }
-            } header: {
-                Text("Статистика прослушивания")
-            }
         }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Аккаунт")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            stats.refreshForUI()
-        }
-        .confirmationDialog("Сбросить статистику прослушивания?", isPresented: $showResetStatsConfirm, titleVisibility: .visible) {
-            Button("Сбросить", role: .destructive) {
-                stats.resetAll()
-            }
-            Button("Отмена", role: .cancel) {}
-        }
         .sheet(isPresented: $showWebAuthSheet) {
             SoundCloudAuthSheetView { extractedToken in
                 handleToken(extractedToken)
@@ -589,7 +479,9 @@ private struct AccountSettingsSubView: View {
 // MARK: - Подэкран 2: Сеть и Прокси
 
 private struct NetworkSettingsSubView: View {
+    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var proxy = ProxyURLSessionManager.shared
+    @ObservedObject private var theme = ThemeManager.shared
 
     @State private var isCheckingPing: Bool = false
     @State private var pingResult: ProxyCheckResult?
@@ -669,6 +561,9 @@ private struct NetworkSettingsSubView: View {
                 Text("Через встроенный прокси работают окно входа SoundCloud, запросы к API, обложки и потоковое воспроизведение аудио.")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Сеть и прокси")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -687,6 +582,7 @@ private struct NetworkSettingsSubView: View {
 // MARK: - Подэкран 3: Оформление (Тема, Акценты, Иконки 60x60 в 1 строку, Плеер)
 
 private struct AppearanceSettingsSubView: View {
+    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var theme = ThemeManager.shared
 
     @State private var selectedAppIcon: AppIconOption = .classic
@@ -835,6 +731,9 @@ private struct AppearanceSettingsSubView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Оформление")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -866,6 +765,7 @@ private struct AppearanceSettingsSubView: View {
 // MARK: - Подэкран 4: Звук и Эквалайзер
 
 private struct AudioSettingsSubView: View {
+    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
 
@@ -913,6 +813,9 @@ private struct AudioSettingsSubView: View {
                 Text("Нормализация громкости отключена — музыка воспроизводится с полным динамическим диапазоном.")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Звук и эквалайзер")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showEqualizerSheet) {
@@ -937,7 +840,9 @@ private struct AudioSettingsSubView: View {
 // MARK: - Подэкран 5: Память и Кэш
 
 private struct StorageSettingsSubView: View {
+    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var cache = OfflineCacheManager.shared
+    @ObservedObject private var theme = ThemeManager.shared
 
     @State private var showClearCacheConfirmation: Bool = false
 
@@ -978,6 +883,9 @@ private struct StorageSettingsSubView: View {
                 .disabled(cache.totalCacheBytes == 0 && cache.cachedRecords.isEmpty)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Память и кэш")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -1001,6 +909,7 @@ private struct StorageSettingsSubView: View {
 // MARK: - Список закэшированных треков с удалением свайпом
 
 struct CachedTracksListView: View {
+    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var cache = OfflineCacheManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var theme = ThemeManager.shared
@@ -1072,6 +981,9 @@ struct CachedTracksListView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("Закэшированные треки")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1110,6 +1022,7 @@ private struct StatMetricTile: View {
 // MARK: - Подэкран 6: О приложении
 
 private struct AboutSettingsSubView: View {
+    @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var theme = ThemeManager.shared
     private let githubURL = URL(string: "https://github.com/txkaimxra/soundcloud")!
 
@@ -1179,6 +1092,9 @@ private struct AboutSettingsSubView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .listRowBackground(theme.cardBackground(in: systemScheme))
         .navigationTitle("О приложении")
         .navigationBarTitleDisplayMode(.inline)
     }

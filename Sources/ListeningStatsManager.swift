@@ -100,6 +100,8 @@ final class ListeningStatsManager: ObservableObject {
     @Published private(set) var revision: Int = 0
 
     private var store = ListeningStatsStore()
+    private var remoteStore: ListeningStatsStore? = nil
+    private var activeUserID: Int? = nil
     private var lastSaveAt: Date = .distantPast
     private var currentTrackID: Int? = nil
     private var currentTrackSessionSeconds: Double = 0
@@ -121,15 +123,112 @@ final class ListeningStatsManager: ObservableObject {
         return f
     }()
 
-    private var fileURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    private var docsDir: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return docs.appendingPathComponent("cloudx_listening_stats.json")
+    }
+
+    private var fileURL: URL {
+        if let uid = activeUserID, uid > 0 {
+            return docsDir.appendingPathComponent("cloudx_listening_stats_\(uid).json")
+        }
+        return docsDir.appendingPathComponent("cloudx_listening_stats.json")
+    }
+
+    private var remoteFileURL: URL {
+        if let uid = activeUserID, uid > 0 {
+            return docsDir.appendingPathComponent("cloudx_listening_stats_pc_\(uid).json")
+        }
+        return docsDir.appendingPathComponent("cloudx_listening_stats_pc_guest.json")
     }
 
     private init() {
+        activeUserID = SoundCloudAPI.shared.currentUser?.id
         load()
         recomputePublished()
+    }
+
+    func switchAccount(userID: Int?) {
+        let normalized = (userID ?? 0) > 0 ? userID : nil
+        guard normalized != activeUserID else { return }
+        save()
+        activeUserID = normalized
+        store = ListeningStatsStore()
+        remoteStore = nil
+        currentTrackID = nil
+        currentTrackSessionSeconds = 0
+        currentTrackPlayCounted = false
+        load()
+        recomputePublished()
+    }
+
+    /// Экспорт компактного JSON-снимка локальной статистики iOS для синхронизации с ПК (общая статистика аккаунта)
+    func exportCompactJSON() -> Data? {
+        let cal = Calendar(identifier: .gregorian)
+        let today = cal.startOfDay(for: Date())
+        var recentDaily: [String: Double] = [:]
+        var recentDailyTracks: [String: [String: DailyTrackEntry]] = [:]
+        for offset in 0..<30 {
+            if let d = cal.date(byAdding: .day, value: -offset, to: today) {
+                let k = Self.dayFormatter.string(from: d)
+                if let s = store.dailySeconds[k], s > 0 { recentDaily[k] = s }
+                if let m = store.dailyTrackStats[k], !m.isEmpty { recentDailyTracks[k] = m }
+            }
+        }
+        let topTracksArr = store.tracks.values
+            .sorted { ($0.playCount != $1.playCount) ? ($0.playCount > $1.playCount) : ($0.secondsListened > $1.secondsListened) }
+            .prefix(25)
+        var compactTracks: [String: TrackListeningStat] = [:]
+        for t in topTracksArr {
+            compactTracks[String(t.id)] = t
+        }
+        let payload = ListeningStatsStore(
+            dailySeconds: recentDaily,
+            dailyTrackStats: recentDailyTracks,
+            totalSeconds: store.totalSeconds,
+            totalPlays: store.totalPlays,
+            tracks: compactTracks
+        )
+        return try? JSONEncoder().encode(payload)
+    }
+
+    func applyRemoteStatsJSON(_ data: Data) {
+        guard let decoded = try? JSONDecoder().decode(ListeningStatsStore.self, from: data) else { return }
+        remoteStore = decoded
+        try? data.write(to: remoteFileURL, options: .atomic)
+        recomputePublished()
+    }
+
+    private func mergedStore() -> ListeningStatsStore {
+        guard let rem = remoteStore else { return store }
+        var out = store
+        out.totalSeconds += rem.totalSeconds
+        out.totalPlays += rem.totalPlays
+        for (day, sec) in rem.dailySeconds {
+            out.dailySeconds[day, default: 0] += sec
+        }
+        for (day, map) in rem.dailyTrackStats {
+            var dst = out.dailyTrackStats[day] ?? [:]
+            for (tid, e) in map {
+                var cur = dst[tid] ?? DailyTrackEntry()
+                cur.plays += e.plays
+                cur.seconds += e.seconds
+                dst[tid] = cur
+            }
+            out.dailyTrackStats[day] = dst
+        }
+        for (tid, t) in rem.tracks {
+            if var cur = out.tracks[tid] {
+                cur.playCount += t.playCount
+                cur.secondsListened += t.secondsListened
+                if cur.artworkURL == nil { cur.artworkURL = t.artworkURL }
+                if t.lastPlayedAt > cur.lastPlayedAt { cur.lastPlayedAt = t.lastPlayedAt }
+                out.tracks[tid] = cur
+            } else {
+                out.tracks[tid] = t
+            }
+        }
+        return out
     }
 
     func recordPlaybackDelta(track: SCTrack, deltaSeconds: Double) {
@@ -185,21 +284,26 @@ final class ListeningStatsManager: ObservableObject {
             lastSaveAt = now
             recomputePublished()
             save()
+            RemoteConnectManager.shared.publishLocalStatsToCloud()
         }
     }
 
     func flush() {
         recomputePublished()
         save()
+        RemoteConnectManager.shared.publishLocalStatsToCloud()
     }
 
     func resetAll() {
         store = ListeningStatsStore()
+        remoteStore = nil
         currentTrackID = nil
         currentTrackSessionSeconds = 0
         currentTrackPlayCounted = false
+        try? FileManager.default.removeItem(at: remoteFileURL)
         recomputePublished()
         save()
+        RemoteConnectManager.shared.publishLocalStatsToCloud()
     }
 
     func refreshForUI() {
@@ -207,6 +311,7 @@ final class ListeningStatsManager: ObservableObject {
     }
 
     func snapshot(for period: ListeningStatsPeriod) -> PeriodStatsSnapshot {
+        let combined = mergedStore()
         let cal = Calendar(identifier: .gregorian)
         let today = cal.startOfDay(for: Date())
 
@@ -221,14 +326,14 @@ final class ListeningStatsManager: ObservableObject {
                 bars.append(DailyActivityBar(
                     id: k,
                     label: label,
-                    seconds: store.dailySeconds[k] ?? 0,
+                    seconds: combined.dailySeconds[k] ?? 0,
                     isToday: offset == 0
                 ))
             }
         }
 
         if period == .allTime {
-            let allTracks = store.tracks.values.map {
+            let allTracks = combined.tracks.values.map {
                 PeriodTrackStat(
                     id: $0.id,
                     title: $0.title,
@@ -245,8 +350,8 @@ final class ListeningStatsManager: ObservableObject {
             let artists = buildTopArtists(from: sortedTracks)
             return PeriodStatsSnapshot(
                 period: .allTime,
-                totalSeconds: store.totalSeconds,
-                totalPlays: store.totalPlays,
+                totalSeconds: combined.totalSeconds,
+                totalPlays: combined.totalPlays,
                 uniqueTracks: sortedTracks.count,
                 topTracks: Array(sortedTracks.prefix(5)),
                 topArtists: Array(artists.prefix(4)),
@@ -262,8 +367,8 @@ final class ListeningStatsManager: ObservableObject {
         for offset in 0..<daysCount {
             guard let day = cal.date(byAdding: .day, value: -offset, to: today) else { continue }
             let k = Self.dayFormatter.string(from: day)
-            totalSec += store.dailySeconds[k] ?? 0
-            if let dayTracks = store.dailyTrackStats[k] {
+            totalSec += combined.dailySeconds[k] ?? 0
+            if let dayTracks = combined.dailyTrackStats[k] {
                 for (tid, entry) in dayTracks {
                     var cur = aggByTrack[tid] ?? (0, 0)
                     cur.plays += entry.plays
@@ -274,10 +379,9 @@ final class ListeningStatsManager: ObservableObject {
             }
         }
 
-        // Если подневных треков ещё нет (миграция со старых записей), подхватываем по lastPlayedAt
         if aggByTrack.isEmpty && totalSec > 0 {
             let cutoff = cal.date(byAdding: .day, value: -daysCount, to: Date()) ?? Date.distantPast
-            for (tid, t) in store.tracks where t.lastPlayedAt >= cutoff {
+            for (tid, t) in combined.tracks where t.lastPlayedAt >= cutoff {
                 aggByTrack[tid] = (t.playCount, t.secondsListened)
                 totalPl += t.playCount
             }
@@ -285,7 +389,7 @@ final class ListeningStatsManager: ObservableObject {
 
         var periodTracks: [PeriodTrackStat] = []
         for (tid, agg) in aggByTrack {
-            guard agg.plays > 0 || agg.sec >= 10, let meta = store.tracks[tid] else { continue }
+            guard agg.plays > 0 || agg.sec >= 10, let meta = combined.tracks[tid] else { continue }
             periodTracks.append(PeriodTrackStat(
                 id: meta.id,
                 title: meta.title,
@@ -349,14 +453,15 @@ final class ListeningStatsManager: ObservableObject {
     }
 
     private func recomputePublished() {
+        let combined = mergedStore()
         let weekSnap = snapshot(for: .week)
         let monthSnap = snapshot(for: .month)
         weekSeconds = weekSnap.totalSeconds
         monthSeconds = monthSnap.totalSeconds
-        allTimeSeconds = store.totalSeconds
-        totalPlays = store.totalPlays
+        allTimeSeconds = combined.totalSeconds
+        totalPlays = combined.totalPlays
 
-        let allTracks = Array(store.tracks.values)
+        let allTracks = Array(combined.tracks.values)
         favoriteTrack = allTracks
             .filter { $0.playCount > 0 || $0.secondsListened >= 10 }
             .max { a, b in
@@ -373,11 +478,20 @@ final class ListeningStatsManager: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode(ListeningStatsStore.self, from: data) else {
-            return
+        let legacyURL = docsDir.appendingPathComponent("cloudx_listening_stats.json")
+        if let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode(ListeningStatsStore.self, from: data) {
+            store = decoded
+        } else if fileURL != legacyURL,
+                  let data = try? Data(contentsOf: legacyURL),
+                  let decoded = try? JSONDecoder().decode(ListeningStatsStore.self, from: data) {
+            store = decoded
+            save()
         }
-        store = decoded
+        if let rData = try? Data(contentsOf: remoteFileURL),
+           let rDecoded = try? JSONDecoder().decode(ListeningStatsStore.self, from: rData) {
+            remoteStore = rDecoded
+        }
     }
 
     private func save() {
