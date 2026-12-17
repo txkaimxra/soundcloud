@@ -477,7 +477,7 @@ struct ListeningStatsView: View {
 
     private func findTrackInLibrary(id: Int) -> SCTrack? {
         if let t = api.likedTracks.first(where: { $0.id == id }) { return t }
-        if let t = OfflineCacheManager.shared.cachedRecords.first(where: { $0.track.id == id })?.track { return t }
+        if let t = OfflineCacheManager.shared.cachedRecords[id]?.track { return t }
         if let t = player.queue.first(where: { $0.id == id }) { return t }
         return nil
     }
