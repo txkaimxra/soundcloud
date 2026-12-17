@@ -311,6 +311,9 @@ struct ConnectDevicesSheetView: View {
                 trackColor: Color.primary.opacity(0.14),
                 restHeight: 7,
                 activeHeight: 12,
+                onEditingChanged: { dragging in
+                    connect.isDraggingRemoteVolume = dragging
+                },
                 onCommit: { finalVal in
                     connect.setRemoteVolume(finalVal, live: false)
                 }

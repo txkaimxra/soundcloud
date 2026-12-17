@@ -1570,6 +1570,7 @@ private struct RemotePCVolumeBar: View {
     @Binding var maxSpeakerBounce: Int
 
     @State private var isDragging: Bool = false
+    @State private var dragVolume: Double = 0.85
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1581,8 +1582,9 @@ private struct RemotePCVolumeBar: View {
 
             ElasticBarSlider(
                 value: Binding(
-                    get: { connect.remoteVolume },
+                    get: { isDragging ? dragVolume : connect.remoteVolume },
                     set: { newVal in
+                        dragVolume = newVal
                         connect.setRemoteVolume(newVal, live: true)
                     }
                 ),
@@ -1593,9 +1595,14 @@ private struct RemotePCVolumeBar: View {
                 activeHeight: 12,
                 animateValueChanges: !isDragging,
                 onEditingChanged: { dragging in
+                    if dragging {
+                        dragVolume = connect.remoteVolume
+                    }
                     isDragging = dragging
+                    connect.isDraggingRemoteVolume = dragging
                 },
                 onCommit: { finalVal in
+                    dragVolume = finalVal
                     connect.setRemoteVolume(finalVal, live: false)
                 },
                 onEdgeBounce: { isMax in
@@ -1608,6 +1615,9 @@ private struct RemotePCVolumeBar: View {
                 .foregroundStyle(isDragging ? Color.white : Color.white.opacity(0.55))
                 .symbolEffect(.bounce, value: maxSpeakerBounce)
                 .scaleEffect(isDragging ? 1.10 : 1.0)
+        }
+        .onAppear {
+            dragVolume = connect.remoteVolume
         }
     }
 }

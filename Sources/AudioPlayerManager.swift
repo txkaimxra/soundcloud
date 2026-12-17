@@ -2190,6 +2190,9 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private var lastStatsTrackedTrackID: Int? = nil
+    private var lastStatsObservedTime: Double = 0
+
     private func applyObservedPlaybackTime(_ secs: Double) {
         guard secs.isFinite && secs >= 0 else { return }
 
@@ -2199,16 +2202,30 @@ final class AudioPlayerManager: ObservableObject {
                 pendingSeekTime = nil
                 seekLockUntil = .distantPast
                 currentTime = secs
+                lastStatsObservedTime = secs
             } else if Date() >= seekLockUntil {
                 pendingSeekTime = nil
                 seekLockUntil = .distantPast
                 currentTime = secs
+                lastStatsObservedTime = secs
             } else {
                 // Держим целевое время жёстко в UI
                 currentTime = pending
                 return
             }
         } else {
+            if isPlaying, !RemoteConnectManager.shared.isControllingRemote, let track = currentTrack {
+                if lastStatsTrackedTrackID != track.id {
+                    lastStatsTrackedTrackID = track.id
+                    lastStatsObservedTime = secs
+                } else {
+                    let delta = secs - lastStatsObservedTime
+                    lastStatsObservedTime = secs
+                    if delta > 0.05 && delta < 3.0 {
+                        ListeningStatsManager.shared.recordPlaybackDelta(track: track, deltaSeconds: delta)
+                    }
+                }
+            }
             currentTime = secs
         }
 

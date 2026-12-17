@@ -106,6 +106,7 @@ async fn sc_logout(
     cfg.oauth_token = String::new();
     cfg.save()?;
     state.rebuild_client(&cfg).await?;
+    connect_state.set_user_id(None).await;
     connect_state
         .refresh_credentials(&cfg.oauth_token, &cfg.connect_code)
         .await;
@@ -131,6 +132,7 @@ async fn save_config(
 ) -> Result<AppConfig, String> {
     cfg.save()?;
     state.rebuild_client(&cfg).await?;
+    connect_state.set_user_id(None).await;
     connect_state
         .refresh_credentials(&cfg.oauth_token, &cfg.connect_code)
         .await;
@@ -449,7 +451,35 @@ fn win_start_drag(window: WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Unsupported URL".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 // Команды SoundCloud+ Connect (управление ПК с телефона по Wi-Fi и через интернет)
+#[tauri::command]
+async fn connect_set_user_id(
+    user_id: Option<i64>,
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<ConnectInfo, String> {
+    connect_state.set_user_id(user_id).await;
+    Ok(connect_state.snapshot_info().await)
+}
+
 #[tauri::command]
 async fn connect_get_info(
     connect_state: State<'_, Arc<RemoteConnectState>>,
@@ -625,7 +655,9 @@ pub fn run() {
             win_toggle_maximize,
             win_close,
             win_start_drag,
+            open_external_url,
             connect_get_info,
+            connect_set_user_id,
             connect_regenerate_code,
             connect_broadcast_state,
             connect_poll_cmds

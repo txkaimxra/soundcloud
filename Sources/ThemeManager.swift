@@ -5,6 +5,8 @@ import UIKit
 
 enum AppThemeMode: String, CaseIterable, Identifiable {
     case light = "light"
+    case gray = "gray"
+    case dark = "dark"
     case amoled = "amoled"
     case system = "system"
 
@@ -13,6 +15,8 @@ enum AppThemeMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .light: return "Светлая"
+        case .gray: return "Серая"
+        case .dark: return "Тёмная"
         case .amoled: return "AMOLED Чёрная"
         case .system: return "Как в системе"
         }
@@ -21,7 +25,7 @@ enum AppThemeMode: String, CaseIterable, Identifiable {
     var preferredColorScheme: ColorScheme? {
         switch self {
         case .light: return .light
-        case .amoled: return .dark
+        case .gray, .dark, .amoled: return .dark
         case .system: return nil
         }
     }
@@ -265,21 +269,39 @@ final class ThemeManager: ObservableObject {
     func isDark(in systemScheme: ColorScheme) -> Bool {
         switch themeMode {
         case .light: return false
-        case .amoled: return true
+        case .gray, .dark, .amoled: return true
         case .system: return systemScheme == .dark
         }
     }
 
     func backgroundColor(in systemScheme: ColorScheme) -> Color {
-        isDark(in: systemScheme) ? Color(hex: 0x000000) : Color(hex: 0xFFFFFF)
+        switch themeMode {
+        case .light: return Color(hex: 0xFFFFFF)
+        case .gray: return Color(hex: 0x1B1B1B)
+        case .dark: return Color(hex: 0x141416)
+        case .amoled: return Color(hex: 0x000000)
+        case .system: return systemScheme == .dark ? Color(hex: 0x000000) : Color(hex: 0xFFFFFF)
+        }
     }
 
     func cardBackground(in systemScheme: ColorScheme) -> Color {
-        isDark(in: systemScheme) ? Color(hex: 0x121212) : Color(hex: 0xF2F2F7)
+        switch themeMode {
+        case .light: return Color(hex: 0xF2F2F7)
+        case .gray: return Color(hex: 0x252525)
+        case .dark: return Color(hex: 0x1E1E22)
+        case .amoled: return Color(hex: 0x121212)
+        case .system: return systemScheme == .dark ? Color(hex: 0x121212) : Color(hex: 0xF2F2F7)
+        }
     }
 
     func elevatedBackground(in systemScheme: ColorScheme) -> Color {
-        isDark(in: systemScheme) ? Color(hex: 0x1C1C1E) : Color(hex: 0xFFFFFF)
+        switch themeMode {
+        case .light: return Color(hex: 0xFFFFFF)
+        case .gray: return Color(hex: 0x2C2C2E)
+        case .dark: return Color(hex: 0x26262A)
+        case .amoled: return Color(hex: 0x1C1C1E)
+        case .system: return systemScheme == .dark ? Color(hex: 0x1C1C1E) : Color(hex: 0xFFFFFF)
+        }
     }
 }
 

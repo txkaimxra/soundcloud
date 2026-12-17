@@ -36,6 +36,8 @@ pub struct RemoteConnectState {
     pub lan_clients: AtomicUsize,
     pub lan_ips: RwLock<Vec<String>>,
     pub connect_code: RwLock<String>,
+    pub user_id: RwLock<Option<i64>>,
+    pub oauth_token: RwLock<String>,
     pub acct_room: RwLock<Option<String>>,
     pub pin_room: RwLock<String>,
     pub last_state_json: RwLock<String>,
@@ -53,19 +55,31 @@ pub fn sha256_prefix(input: &str, len: usize) -> String {
 }
 
 pub fn extract_sc_user_id(oauth_token: &str) -> Option<String> {
-    let trimmed = oauth_token.trim();
+    let mut trimmed = oauth_token.trim().to_string();
     if trimmed.is_empty() {
         return None;
     }
+    if let Some(rest) = trimmed.strip_prefix("OAuth ").or_else(|| trimmed.strip_prefix("oauth ")) {
+        trimmed = rest.trim().to_string();
+    }
+    let normalized = trimmed.replace("%2D", "-").replace("%2d", "-");
     // Формат токена SoundCloud: 2-<app_id>-<user_id>-<session_secret>
-    let parts: Vec<&str> = trimmed.split('-').collect();
+    let parts: Vec<&str> = normalized.split('-').collect();
     if parts.len() >= 3 && !parts[2].is_empty() && parts[2].chars().all(|c| c.is_ascii_digit()) {
         return Some(parts[2].to_string());
     }
     None
 }
 
-pub fn compute_acct_room(oauth_token: &str) -> Option<String> {
+pub fn compute_acct_room_with_uid(oauth_token: &str, user_id: Option<i64>) -> Option<String> {
+    if let Some(uid) = user_id {
+        if uid > 0 {
+            return Some(format!(
+                "acct_{}",
+                sha256_prefix(&format!("cloudx-uid-v2:{}", uid), 24)
+            ));
+        }
+    }
     let trimmed = oauth_token.trim();
     if trimmed.is_empty() {
         return None;
@@ -130,7 +144,9 @@ impl RemoteConnectState {
             lan_clients: AtomicUsize::new(0),
             lan_ips: RwLock::new(detect_lan_ips()),
             connect_code: RwLock::new(connect_code.to_string()),
-            acct_room: RwLock::new(compute_acct_room(oauth_token)),
+            user_id: RwLock::new(None),
+            oauth_token: RwLock::new(oauth_token.to_string()),
+            acct_room: RwLock::new(compute_acct_room_with_uid(oauth_token, None)),
             pin_room: RwLock::new(compute_pin_room(connect_code)),
             last_state_json: RwLock::new(String::new()),
             incoming_cmds: Mutex::new(Vec::new()),
@@ -142,8 +158,16 @@ impl RemoteConnectState {
     pub async fn refresh_credentials(&self, oauth_token: &str, connect_code: &str) {
         *self.lan_ips.write().await = detect_lan_ips();
         *self.connect_code.write().await = connect_code.to_string();
-        *self.acct_room.write().await = compute_acct_room(oauth_token);
+        *self.oauth_token.write().await = oauth_token.to_string();
+        let uid = *self.user_id.read().await;
+        *self.acct_room.write().await = compute_acct_room_with_uid(oauth_token, uid);
         *self.pin_room.write().await = compute_pin_room(connect_code);
+    }
+
+    pub async fn set_user_id(&self, uid: Option<i64>) {
+        *self.user_id.write().await = uid;
+        let tok = self.oauth_token.read().await.clone();
+        *self.acct_room.write().await = compute_acct_room_with_uid(&tok, uid);
     }
 
     pub async fn snapshot_info(&self) -> ConnectInfo {

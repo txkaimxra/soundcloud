@@ -141,6 +141,9 @@ function startYouTubeTicker() {
     const frac = dur > 0 ? Math.min(1, cur / dur) : 0;
     setScrubberVisual(frac, cur, dur);
     syncActiveLyric(cur);
+    if (state.isPlaying && state.currentTrack) {
+      recordListeningProgress(state.currentTrack, cur);
+    }
     broadcastMiniState(frac);
     maybeTickConnectBroadcast();
   }, 250);
@@ -374,6 +377,21 @@ async function bootstrapData() {
     const me = await invoke("sc_get_me");
     state.me = me;
     updateAccountPill();
+    if (me?.id) {
+      invoke("connect_set_user_id", { userId: Number(me.id) })
+        .then((info) => {
+          if (info) {
+            const prevRoom = connectRuntime.info?.acct_room;
+            connectRuntime.info = info;
+            updateConnectModalUI();
+            if (prevRoom !== info.acct_room || !connectRuntime.cloudConnected) {
+              connectCloudRelay();
+            }
+            broadcastConnectState(true);
+          }
+        })
+        .catch(() => {});
+    }
 
     const [likes, playlists, followings, stream] = await Promise.allSettled([
       invoke("sc_get_likes"),
@@ -2040,6 +2058,7 @@ const handleScrubCommit = (frac) => {
 bindElasticSlider(document.getElementById("scrubber-track"), handleScrubInput, handleScrubCommit);
 bindElasticSlider(document.getElementById("np-scrubber-track"), handleScrubInput, handleScrubCommit);
 
+let volumeSaveTimer = null;
 function setAppVolume(frac, persist = false) {
   const v = Math.max(0, Math.min(1, frac));
   audio.volume = v;
@@ -2050,7 +2069,10 @@ function setAppVolume(frac, persist = false) {
   const fill = document.getElementById("volume-fill");
   if (fill) fill.style.transform = `scaleX(${v})`;
   if (persist && state.config) {
-    invoke("save_config", { cfg: state.config }).catch(() => {});
+    clearTimeout(volumeSaveTimer);
+    volumeSaveTimer = setTimeout(() => {
+      if (state.config) invoke("save_config", { cfg: state.config }).catch(() => {});
+    }, 500);
   }
   broadcastMiniState();
   broadcastConnectState(persist);
@@ -2072,6 +2094,9 @@ audio.addEventListener("timeupdate", () => {
     setScrubberVisual(frac, cur, dur);
     syncActiveLyric(cur);
   }
+  if (state.isPlaying && state.currentTrack) {
+    recordListeningProgress(state.currentTrack, cur);
+  }
   maybePreResolveNextTrack(cur, dur);
   saveSessionSnapshot(false);
   const now = performance.now();
@@ -2089,6 +2114,7 @@ audio.addEventListener("pause", () => {
   updatePlayIcon();
   syncDiscordPresence(true);
   saveSessionSnapshot(true);
+  saveListeningStats();
 });
 audio.addEventListener("ended", playNext);
 
@@ -2133,7 +2159,190 @@ function openSettingsModal() {
   document.getElementById("cfg-restore-mini").checked = !!c.restore_taskbar_mini;
   document.getElementById("ping-status").textContent = "";
   refreshLyricsCacheStatsUI();
+  renderAccountStatsUI();
   document.getElementById("modal-settings").classList.add("open");
+}
+
+// Listening Stats (Week / Month / All Time + Favorite Track)
+const STATS_STORAGE_KEY = "cloudx_listening_stats_v1";
+const statsRuntime = {
+  store: null,
+  lastTrackId: null,
+  lastPosSec: 0,
+  sessionSec: 0,
+  playCounted: false,
+  lastSavedAt: 0,
+};
+
+function loadListeningStats() {
+  if (statsRuntime.store) return statsRuntime.store;
+  try {
+    const raw = localStorage.getItem(STATS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        statsRuntime.store = {
+          daily: parsed.daily || {},
+          totalSec: Number(parsed.totalSec) || 0,
+          totalPlays: Number(parsed.totalPlays) || 0,
+          tracks: parsed.tracks || {},
+        };
+        return statsRuntime.store;
+      }
+    }
+  } catch {}
+  statsRuntime.store = { daily: {}, totalSec: 0, totalPlays: 0, tracks: {} };
+  return statsRuntime.store;
+}
+
+function saveListeningStats() {
+  if (!statsRuntime.store) return;
+  try {
+    localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(statsRuntime.store));
+  } catch {}
+}
+
+function statsTodayKey(dateObj = new Date()) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function recordListeningProgress(track, currentSec) {
+  if (!track || !track.id || !Number.isFinite(currentSec)) return;
+  const st = loadListeningStats();
+  if (statsRuntime.lastTrackId !== track.id) {
+    statsRuntime.lastTrackId = track.id;
+    statsRuntime.lastPosSec = currentSec;
+    statsRuntime.sessionSec = 0;
+    statsRuntime.playCounted = false;
+    return;
+  }
+  const delta = currentSec - statsRuntime.lastPosSec;
+  statsRuntime.lastPosSec = currentSec;
+  if (delta <= 0.05 || delta >= 3.5) return;
+
+  const dayKey = statsTodayKey();
+  st.daily[dayKey] = (st.daily[dayKey] || 0) + delta;
+  st.totalSec += delta;
+  statsRuntime.sessionSec += delta;
+
+  const tid = String(track.id);
+  const rec = st.tracks[tid] || {
+    id: track.id,
+    title: track.title || "Без названия",
+    artist: track.user?.username || "Исполнитель",
+    cover: artworkUrl(track.artwork_url, track.user) || "",
+    plays: 0,
+    sec: 0,
+  };
+  rec.title = track.title || rec.title;
+  rec.artist = track.user?.username || rec.artist;
+  const cov = artworkUrl(track.artwork_url, track.user);
+  if (cov) rec.cover = cov;
+  rec.sec += delta;
+
+  if (!statsRuntime.playCounted && statsRuntime.sessionSec >= 10) {
+    statsRuntime.playCounted = true;
+    rec.plays += 1;
+    st.totalPlays += 1;
+  }
+  st.tracks[tid] = rec;
+
+  const now = Date.now();
+  if (now - statsRuntime.lastSavedAt >= 10000) {
+    statsRuntime.lastSavedAt = now;
+    saveListeningStats();
+  }
+}
+
+function formatListeningDuration(sec) {
+  const mins = Math.floor((sec || 0) / 60);
+  if (mins < 1) return "0 мин";
+  if (mins < 60) return `${mins} мин`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m === 0 ? `${h} ч` : `${h} ч ${m} м`;
+}
+
+function ruPlaysLabel(n) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return `${n} раз`;
+  if (m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14)) return `${n} раза`;
+  return `${n} раз`;
+}
+
+function renderAccountStatsUI() {
+  const box = document.getElementById("account-stats-box");
+  if (!box) return;
+  saveListeningStats();
+  const st = loadListeningStats();
+
+  let weekSec = 0;
+  let monthSec = 0;
+  const now = new Date();
+  for (let i = 0; i < 30; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const val = st.daily[statsTodayKey(d)] || 0;
+    if (i < 7) weekSec += val;
+    monthSec += val;
+  }
+
+  const allTracks = Object.values(st.tracks || {});
+  allTracks.sort((a, b) => (b.plays - a.plays) || (b.sec - a.sec));
+  const fav = allTracks.find((t) => t.plays > 0 || t.sec >= 15) || null;
+
+  const artistMap = {};
+  for (const t of allTracks) {
+    if (t.artist) artistMap[t.artist] = (artistMap[t.artist] || 0) + (t.sec || 0);
+  }
+  let topArtist = null;
+  let topArtistSec = 0;
+  for (const [name, s] of Object.entries(artistMap)) {
+    if (s > topArtistSec) {
+      topArtistSec = s;
+      topArtist = name;
+    }
+  }
+
+  let favHtml = `<div class="field-hint" style="margin:0">Включайте треки — здесь появятся ваши минуты прослушивания и главный трек на репите.</div>`;
+  if (fav) {
+    favHtml = `
+      <div class="stats-fav-card">
+        ${fav.cover ? `<img class="stats-fav-cover" src="${esc(fav.cover)}" alt="" />` : `<div class="stats-fav-cover"></div>`}
+        <div class="stats-fav-meta">
+          <div class="stats-fav-tag">Любимый трек</div>
+          <div class="stats-fav-title">${esc(fav.title)}</div>
+          <div class="stats-fav-artist">${esc(fav.artist)}</div>
+        </div>
+        <div class="stats-fav-pill">${esc(ruPlaysLabel(Math.max(1, fav.plays)))}</div>
+      </div>`;
+  }
+
+  const artistHtml = topArtist && topArtistSec >= 15
+    ? `<div class="stats-artist-row"><span>Топ-артист</span><strong>${esc(topArtist)}</strong></div>`
+    : "";
+
+  box.innerHTML = `
+    <div class="stats-grid">
+      <div class="stats-tile">
+        <div class="stats-tile-label">За неделю</div>
+        <div class="stats-tile-val">${esc(formatListeningDuration(weekSec))}</div>
+      </div>
+      <div class="stats-tile">
+        <div class="stats-tile-label">За месяц</div>
+        <div class="stats-tile-val">${esc(formatListeningDuration(monthSec))}</div>
+      </div>
+      <div class="stats-tile">
+        <div class="stats-tile-label">Всё время</div>
+        <div class="stats-tile-val">${esc(formatListeningDuration(st.totalSec))}</div>
+      </div>
+    </div>
+    ${favHtml}
+    ${artistHtml}
+  `;
 }
 
 function buildEqUI() {
@@ -2559,7 +2768,20 @@ async function init() {
       const target = tab.dataset.stab;
       document.querySelectorAll("#settings-nav .settings-tab").forEach((t) => t.classList.toggle("active", t === tab));
       document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.dataset.spane === target));
+      if (target === "account") renderAccountStatsUI();
     });
+  });
+  document.getElementById("btn-reset-stats")?.addEventListener("click", () => {
+    statsRuntime.store = { daily: {}, totalSec: 0, totalPlays: 0, tracks: {} };
+    statsRuntime.lastTrackId = null;
+    statsRuntime.sessionSec = 0;
+    statsRuntime.playCounted = false;
+    saveListeningStats();
+    renderAccountStatsUI();
+    showToast("Статистика прослушивания сброшена");
+  });
+  document.getElementById("btn-open-github")?.addEventListener("click", () => {
+    invoke("open_external_url", { url: "https://github.com/txkaimxra/soundcloud" }).catch(() => {});
   });
   document.getElementById("btn-settings-open-eq")?.addEventListener("click", () => {
     document.getElementById("modal-settings").classList.remove("open");
@@ -2941,8 +3163,8 @@ async function handleIncomingRemoteCmd(cmd) {
   }
 
   broadcastConnectState(true);
-  setTimeout(() => broadcastConnectState(true), 220);
-  setTimeout(() => broadcastConnectState(true), 750);
+  setTimeout(() => broadcastConnectState(true), 120);
+  setTimeout(() => broadcastConnectState(true), 450);
 }
 
 let drainingConnect = false;
@@ -3045,7 +3267,7 @@ async function initConnectSubsystem() {
           updateConnectModalUI();
         } catch {}
       }
-    }, 650);
+    }, 220);
   } catch {}
 }
 

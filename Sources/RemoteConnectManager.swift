@@ -170,6 +170,7 @@ final class RemoteConnectManager: ObservableObject {
     @Published private(set) var activeDeviceID: String? = nil
     @Published private(set) var isCloudConnected: Bool = false
     @Published var remoteVolume: Double = 0.85
+    @Published var isDraggingRemoteVolume: Bool = false
 
     @Published var manualPairingCode: String {
         didSet {
@@ -207,6 +208,8 @@ final class RemoteConnectManager: ObservableObject {
     private var interpolationTimer: Timer?
     private var lastRemoteVolumeSentAt: Date = .distantPast
     private var volumeLockUntil: Date = .distantPast
+    private var pendingRemoteVolume: Double? = nil
+    private var lastSubscribedAccountRoom: String? = nil
     private var cancellables = Set<AnyCancellable>()
     private var isStarted: Bool = false
 
@@ -246,12 +249,19 @@ final class RemoteConnectManager: ObservableObject {
     private var silentKeepAlivePlayer: AVAudioPlayer?
     private var hwVolumeCancellable: AnyCancellable?
     private var lastObservedSystemVolume: Float = 0.5
-    private var isRecenteringSystemVolume: Bool = false
+    private var recenterIgnoreUntil: Date = .distantPast
     private var hiddenRecenterVolumeView: MPVolumeView?
     private var lastEndPingAt: Date = .distantPast
 
     static func extractSCUserID(from token: String) -> String? {
-        let parts = token.split(separator: "-")
+        var cleaned = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.lowercased().hasPrefix("oauth ") {
+            cleaned = String(cleaned.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        cleaned = cleaned
+            .replacingOccurrences(of: "%2D", with: "-")
+            .replacingOccurrences(of: "%2d", with: "-")
+        let parts = cleaned.split(separator: "-")
         if parts.count >= 3, !parts[2].isEmpty, parts[2].allSatisfy(\.isNumber) {
             return String(parts[2])
         }
@@ -293,15 +303,33 @@ final class RemoteConnectManager: ObservableObject {
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
-                    self?.reconnectCloudRelay()
-                    self?.triggerUDPDiscovery()
+                    self?.handleAccountIdentityChanged()
+                }
+                .store(in: &cancellables)
+
+            SoundCloudAPI.shared.$currentUser
+                .map { $0?.id }
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.handleAccountIdentityChanged()
                 }
                 .store(in: &cancellables)
         }
+        lastSubscribedAccountRoom = accountRoomKey
         ensureCloudConnected()
         triggerUDPDiscovery()
         if !manualLANHost.isEmpty {
             probeDirectLAN(ip: manualLANHost, port: 43821, fallbackRoom: pinRoomKey ?? accountRoomKey ?? "lan_direct")
+        }
+    }
+
+    private func handleAccountIdentityChanged() {
+        let newRoom = accountRoomKey
+        if newRoom != lastSubscribedAccountRoom {
+            lastSubscribedAccountRoom = newRoom
+            reconnectCloudRelay()
+            triggerUDPDiscovery()
         }
     }
 
@@ -685,7 +713,7 @@ final class RemoteConnectManager: ObservableObject {
 
         // Автоматический апгрейд на локальный Wi-Fi (<3 мс), если телефон и ПК в одной подсети!
         if !viaLAN && lanWSTask == nil {
-            for ip in lanIPs.prefix(2) {
+            for ip in lanIPs.prefix(4) {
                 probeDirectLAN(ip: ip, port: lanPort, fallbackRoom: roomKey)
             }
         }
@@ -702,9 +730,20 @@ final class RemoteConnectManager: ObservableObject {
             if activeDeviceID != updated.id {
                 activeDeviceID = updated.id
             }
-            if Date() > volumeLockUntil {
-                withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.80)) {
-                    remoteVolume = volume
+            if !isDraggingRemoteVolume {
+                let isLocked = Date() < volumeLockUntil
+                if isLocked {
+                    if let target = pendingRemoteVolume, abs(volume - target) <= 0.025 {
+                        pendingRemoteVolume = nil
+                        volumeLockUntil = .distantPast
+                    }
+                } else {
+                    pendingRemoteVolume = nil
+                    if abs(remoteVolume - volume) > 0.008 {
+                        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.82)) {
+                            remoteVolume = volume
+                        }
+                    }
                 }
             }
             AudioPlayerManager.shared.applyMirroredRemoteState(updated)
@@ -789,7 +828,7 @@ final class RemoteConnectManager: ObservableObject {
         }
 
         lastObservedSystemVolume = session.outputVolume
-        if lastObservedSystemVolume <= 0.1 || lastObservedSystemVolume >= 0.9 {
+        if lastObservedSystemVolume <= 0.22 || lastObservedSystemVolume >= 0.78 {
             recenterSystemVolumeSlider(to: 0.5)
         }
 
@@ -798,7 +837,7 @@ final class RemoteConnectManager: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] newVol in
                 guard let self, self.isControllingRemote else { return }
-                if self.isRecenteringSystemVolume {
+                if Date() < self.recenterIgnoreUntil {
                     self.lastObservedSystemVolume = newVol
                     return
                 }
@@ -806,25 +845,37 @@ final class RemoteConnectManager: ObservableObject {
                 self.lastObservedSystemVolume = newVol
                 guard abs(delta) > 0.004 else { return }
 
-                let step = delta > 0 ? max(0.06, delta * 1.15) : min(-0.06, delta * 1.15)
-                let nextRemote = min(1.0, max(0.0, self.remoteVolume + step))
+                let step = delta > 0 ? max(0.065, delta * 1.15) : min(-0.065, delta * 1.15)
+                var nextRemote = min(1.0, max(0.0, self.remoteVolume + step))
+                // Гарантируем достижение чистого 0% и 100% физическими кнопками
+                if delta < 0 && nextRemote <= 0.045 { nextRemote = 0.0 }
+                if delta > 0 && nextRemote >= 0.955 { nextRemote = 1.0 }
+
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.setRemoteVolume(nextRemote, live: false)
 
-                if newVol <= 0.12 || newVol >= 0.88 {
+                if newVol <= 0.22 || newVol >= 0.78 {
                     self.recenterSystemVolumeSlider(to: 0.5)
                 }
             }
     }
 
+    private func findVolumeSlider(in view: UIView) -> UISlider? {
+        if let s = view as? UISlider { return s }
+        for sub in view.subviews {
+            if let found = findVolumeSlider(in: sub) { return found }
+        }
+        return nil
+    }
+
     private func recenterSystemVolumeSlider(to target: Float) {
         guard let v = hiddenRecenterVolumeView,
-              let slider = v.subviews.compactMap({ $0 as? UISlider }).first else { return }
-        isRecenteringSystemVolume = true
-        slider.value = target
+              let slider = findVolumeSlider(in: v) else { return }
+        recenterIgnoreUntil = Date().addingTimeInterval(0.36)
         lastObservedSystemVolume = target
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-            self?.isRecenteringSystemVolume = false
+        DispatchQueue.main.async {
+            slider.setValue(target, animated: false)
+            slider.sendActions(for: .touchUpInside)
         }
     }
 
@@ -934,9 +985,10 @@ final class RemoteConnectManager: ObservableObject {
     func setRemoteVolume(_ vol: Double, live: Bool) {
         let clamped = min(1.0, max(0.0, vol))
         remoteVolume = clamped
-        volumeLockUntil = Date().addingTimeInterval(0.65)
+        pendingRemoteVolume = clamped
+        volumeLockUntil = Date().addingTimeInterval(2.4)
         let now = Date()
-        if live && now.timeIntervalSince(lastRemoteVolumeSentAt) < 0.045 {
+        if live && now.timeIntervalSince(lastRemoteVolumeSentAt) < 0.06 {
             return
         }
         lastRemoteVolumeSentAt = now

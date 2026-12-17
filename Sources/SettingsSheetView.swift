@@ -230,8 +230,22 @@ struct SettingsSheetView: View {
                             subtitle: cache.formattedCacheSize
                         )
                     }
+                }
+
+                // О приложении (в самом низу)
+                Section {
+                    NavigationLink {
+                        AboutSettingsSubView()
+                    } label: {
+                        SettingsCategoryRow(
+                            icon: "info.circle.fill",
+                            color: theme.accentColor,
+                            title: "О приложении",
+                            subtitle: "Cloud X \(Bundle.main.cloudXVersionString) (билд \(Bundle.main.cloudXBuildString))"
+                        )
+                    }
                 } footer: {
-                    Text("Cloud X 2.0.0 • Чистый динамический диапазон без нормализации громкости.")
+                    Text("Cloud X \(Bundle.main.cloudXVersionString) • Чистый динамический диапазон без нормализации громкости.")
                         .padding(.top, 4)
                 }
             }
@@ -326,6 +340,7 @@ private struct SettingsCategoryRow: View {
 private struct AccountSettingsSubView: View {
     @ObservedObject private var api = SoundCloudAPI.shared
     @ObservedObject private var theme = ThemeManager.shared
+    @ObservedObject private var stats = ListeningStatsManager.shared
 
     let onSignedIn: () -> Void
 
@@ -333,6 +348,7 @@ private struct AccountSettingsSubView: View {
     @State private var isAuthenticating: Bool = false
     @State private var authStatusMessage: String?
     @State private var authStatusIsError: Bool = false
+    @State private var showResetStatsConfirm: Bool = false
 
     var body: some View {
         Form {
@@ -420,9 +436,114 @@ private struct AccountSettingsSubView: View {
             } footer: {
                 Text("Авторизация проходит напрямую через страницу SoundCloud. Токен хранится в защищённой связке ключей iOS Keychain.")
             }
+
+            // Метрика прослушивания
+            Section {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        StatMetricTile(
+                            title: "За неделю",
+                            value: ListeningStatsManager.formatListeningTime(stats.weekSeconds),
+                            accent: theme.accentColor
+                        )
+                        StatMetricTile(
+                            title: "За месяц",
+                            value: ListeningStatsManager.formatListeningTime(stats.monthSeconds),
+                            accent: theme.accentColor
+                        )
+                        StatMetricTile(
+                            title: "Всё время",
+                            value: ListeningStatsManager.formatListeningTime(stats.allTimeSeconds),
+                            accent: theme.accentColor
+                        )
+                    }
+
+                    if let fav = stats.favoriteTrack {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label("Любимый трек", systemImage: "flame.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.accentColor)
+                                Spacer()
+                                Text(ListeningStatsManager.russianPlays(max(1, fav.playCount)))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                            }
+
+                            HStack(spacing: 12) {
+                                ArtworkImageView(
+                                    url: fav.artworkURL.flatMap(URL.init(string:)),
+                                    trackId: fav.id,
+                                    cornerRadius: 10
+                                )
+                                .frame(width: 48, height: 48)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(fav.title)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text(fav.artist)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Text(ListeningStatsManager.formatListeningTime(fav.secondsListened))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    } else {
+                        Text("Включайте треки — здесь появятся ваши минуты прослушивания и главный трек на репите.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let topArtist = stats.topArtistName {
+                        Divider()
+                        HStack {
+                            Label("Топ-артист", systemImage: "music.mic")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(topArtist)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+
+                if stats.allTimeSeconds > 0 {
+                    Button(role: .destructive) {
+                        showResetStatsConfirm = true
+                    } label: {
+                        Text("Сбросить статистику")
+                    }
+                }
+            } header: {
+                Text("Статистика прослушивания")
+            }
         }
         .navigationTitle("Аккаунт")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            stats.refreshForUI()
+        }
+        .confirmationDialog("Сбросить статистику прослушивания?", isPresented: $showResetStatsConfirm, titleVisibility: .visible) {
+            Button("Сбросить", role: .destructive) {
+                stats.resetAll()
+            }
+            Button("Отмена", role: .cancel) {}
+        }
         .sheet(isPresented: $showWebAuthSheet) {
             SoundCloudAuthSheetView { extractedToken in
                 handleToken(extractedToken)
@@ -942,5 +1063,122 @@ struct CachedTracksListView: View {
         }
         .navigationTitle("Закэшированные треки")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Вспомогательная плитка метрики прослушивания
+
+private struct StatMetricTile: View {
+    let title: String
+    let value: String
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 16, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(accent.opacity(0.09))
+        )
+    }
+}
+
+// MARK: - Подэкран 6: О приложении
+
+private struct AboutSettingsSubView: View {
+    @ObservedObject private var theme = ThemeManager.shared
+    private let githubURL = URL(string: "https://github.com/txkaimxra/soundcloud")!
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    Image("IconPreviewClassic")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 60, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
+                        )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Cloud X")
+                            .font(.system(size: 20, weight: .bold))
+                        Text("Кастомный клиент SoundCloud для iOS и Windows")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                Text("Минималистичный плеер в стиле Apple Music с чистым динамическим диапазоном (6-полосный EQ, Preamp +12 дБ, Pitch), синхронизированными текстами песен, офлайн-кэшем и Cloud X Connect.")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
+            }
+
+            Section("Сведения о сборке") {
+                HStack {
+                    Text("Версия")
+                    Spacer()
+                    Text(Bundle.main.cloudXVersionString)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                HStack {
+                    Text("Номер билда")
+                    Spacer()
+                    Text("#\(Bundle.main.cloudXBuildString)")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                HStack {
+                    Text("Дата выпуска")
+                    Spacer()
+                    Text("17 декабря 2026")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Исходный код") {
+                Link(destination: githubURL) {
+                    HStack {
+                        Label("GitHub — txkaimxra/soundcloud", systemImage: "chevron.left.forwardslash.chevron.right")
+                            .foregroundStyle(theme.accentColor)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("О приложении")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private extension Bundle {
+    var cloudXVersionString: String {
+        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
+    }
+
+    var cloudXBuildString: String {
+        (infoDictionary?["CFBundleVersion"] as? String) ?? "31"
     }
 }
