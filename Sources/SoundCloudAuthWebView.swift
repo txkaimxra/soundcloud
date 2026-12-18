@@ -122,8 +122,8 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        // Чистая изолированная сессия без старых cookies, чтобы окно не схлопывалось и OAuth шёл с нуля
-        let dataStore = WKWebsiteDataStore.nonPersistent()
+        // Чистая изолированная сессия (не используем .nonPersistent() — на m.soundcloud.com HttpOnly oauth_token может не отдаваться в cookieStore)
+        let dataStore = WKWebsiteDataStore.default()
 
         // Если в Cloud X включён встроенный прокси — направляем WKWebView через него (iOS 17+)
         let proxyMgr = ProxyURLSessionManager.shared
@@ -157,26 +157,55 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         // Нативный Safari-суффикс без подделки версии iOS (Apple ID / Google проверяют соответствие версии ОС)
         config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
 
-        // JS-перехватчик Authorization: OAuth ... в fetch/XHR и document.cookie (резервный канал к WKHTTPCookieStore)
+        // JS-перехватчик Authorization: OAuth ..., document.cookie, localStorage и URL-параметров (резервный канал к WKHTTPCookieStore)
         let hookJS = """
         (function() {
           if (window.__cloudXAuthHooked) return;
           window.__cloudXAuthHooked = true;
           function report(tok) {
-            if (!tok || tok.length < 8) return;
-            try { window.webkit.messageHandlers.scAuthToken.postMessage(String(tok)); } catch(e) {}
+            if (!tok) return;
+            var s = String(tok).trim().replace(/^["']|["']$/g, '');
+            try { s = decodeURIComponent(s); } catch(e) {}
+            if (s.length < 8 || s.indexOf('eyJ') === 0 || s.toLowerCase() === 'null' || s.toLowerCase() === 'deleted') return;
+            try { window.webkit.messageHandlers.scAuthToken.postMessage(s); } catch(e) {}
           }
           function extractAuth(val) {
             if (!val) return;
             var s = String(val);
-            // Перехватываем только постоянный OAuth-токен пользователя (2-...), игнорируя короткоживущие Bearer JWT
-            var m = s.match(/OAuth\\s+(2-[0-9]+-[0-9]+-[A-Za-z0-9_\\-]+)/i);
+            // Только OAuth (без короткоживущих Bearer JWT)
+            var m = s.match(/OAuth\\s+([A-Za-z0-9_\\-\\.%]+)/i);
             if (m && m[1]) report(m[1]);
+          }
+          function extractFromUrl(u) {
+            if (!u) return;
+            var m = String(u).match(/[?&]oauth_token=([^&#]+)/i);
+            if (m && m[1]) report(m[1]);
+          }
+          function scanLocalSources() {
+            try {
+              var c = document.cookie || '';
+              var cm = c.match(/(?:^|;\\s*)oauth_token=([^;]+)/i);
+              if (cm && cm[1]) report(cm[1]);
+            } catch(e) {}
+            try {
+              for (var i = 0; i < localStorage.length; i++) {
+                var k = localStorage.key(i) || '';
+                if (k.toLowerCase().indexOf('oauth') >= 0) {
+                  var v = localStorage.getItem(k);
+                  if (v && v.indexOf('2-') >= 0) {
+                    var tm = v.match(/(2-[0-9]+-[0-9]+-[A-Za-z0-9_\\-]+)/);
+                    if (tm && tm[1]) report(tm[1]);
+                  }
+                }
+              }
+            } catch(e) {}
           }
           var origFetch = window.fetch;
           if (origFetch) {
             window.fetch = function(input, init) {
               try {
+                if (typeof input === 'string') extractFromUrl(input);
+                else if (input && input.url) extractFromUrl(input.url);
                 if (init && init.headers) {
                   if (init.headers instanceof Headers) {
                     extractAuth(init.headers.get('Authorization') || init.headers.get('authorization'));
@@ -188,6 +217,11 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
               return origFetch.apply(this, arguments);
             };
           }
+          var origOpen = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function(method, url) {
+            try { extractFromUrl(url); } catch(e) {}
+            return origOpen.apply(this, arguments);
+          };
           var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
           XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
             try {
@@ -197,6 +231,8 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
             } catch(e) {}
             return origSetHeader.apply(this, arguments);
           };
+          setInterval(scanLocalSources, 900);
+          scanLocalSources();
         })();
         """
 
@@ -327,21 +363,29 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         }
 
         private func inspectCookies() {
-            guard !captured, let store = webView?.configuration.websiteDataStore.httpCookieStore else { return }
+            guard !captured, let wv = webView else { return }
+            let store = wv.configuration.websiteDataStore.httpCookieStore
             store.getAllCookies { [weak self] cookies in
                 guard let self, !self.captured else { return }
                 for cookie in cookies {
                     let domain = cookie.domain.lowercased()
-                    if cookie.name == "oauth_token", domain.contains("soundcloud.com") {
+                    if cookie.name.lowercased() == "oauth_token", domain.contains("soundcloud.com") {
                         self.deliverIfValid(cookie.value)
                         return
                     }
                 }
             }
+            // Резервный опрос document.cookie на m.soundcloud.com
+            wv.evaluateJavaScript("(function(){var m=(document.cookie||'').match(/(?:^|;\\s*)oauth_token=([^;]+)/i);return m?m[1]:'';})()") { [weak self] result, _ in
+                if let tok = result as? String, !tok.isEmpty {
+                    self?.deliverIfValid(tok)
+                }
+            }
         }
 
         private func deliverIfValid(_ raw: String) {
-            let cleaned = SoundCloudAPI.normalizeToken(raw)
+            let decoded = raw.removingPercentEncoding ?? raw
+            let cleaned = SoundCloudAPI.normalizeToken(decoded)
             let lower = cleaned.lowercased()
             // Игнорируем пустые заглушки и короткоживущие JWT (eyJ...) — нужен постоянный oauth_token
             guard !cleaned.isEmpty,
