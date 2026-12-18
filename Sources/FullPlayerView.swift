@@ -114,12 +114,7 @@ struct FullPlayerView: View {
                         .transition(.opacity)
                 }
 
-                // Полностью скрытый за экраном MPVolumeView (только подавление системного HUD и передача громкости)
-                HiddenVolumeController(controller: volumeController)
-                    .frame(width: 1, height: 1)
-                    .offset(x: -2000, y: -2000)
-                    .opacity(0.001)
-                    .allowsHitTesting(false)
+                // Полностью скрытый за экраном MPVolumeView вынесен в .background ниже, чтобы не ломать zoom-снапшот
 
                 VStack(spacing: 0) {
                     // Нативный верхний граббер (36x5pt, white 0.35) строго ниже Dynamic Island / status bar (+16pt запас в компактном режиме)
@@ -223,7 +218,17 @@ struct FullPlayerView: View {
                     .zIndex(50)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color.black)
+            .background {
+                HiddenVolumeController(controller: volumeController)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.001)
+                    .allowsHitTesting(false)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
         .onAppear {

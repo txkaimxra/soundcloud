@@ -158,6 +158,7 @@ struct MainTabView: View {
                     isFullPlayerPresented = false
                 }
             )
+            .presentationBackground(.black)
             .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerNamespace))
         }
         .sheet(isPresented: $isSettingsPresented) {
