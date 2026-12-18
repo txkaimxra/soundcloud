@@ -400,7 +400,7 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
             decisionHandler(.allow)
         }
 
-        private func inspectCookies(reportDiagnosticIfMissing: Bool = false) {
+        func inspectCookies(reportDiagnosticIfMissing: Bool = false) {
             guard !captured, let wv = webView else { return }
             let store = wv.configuration.websiteDataStore.httpCookieStore
             let tokenRegex = try? NSRegularExpression(pattern: #"^2-\d+-\d+-[A-Za-z0-9_\-]+$"#)
