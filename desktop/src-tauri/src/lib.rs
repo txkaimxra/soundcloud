@@ -148,8 +148,11 @@ async fn get_proxy_port(state: State<'_, Arc<SoundCloudState>>) -> Result<u16, S
 }
 
 #[tauri::command]
-async fn check_ping(state: State<'_, Arc<SoundCloudState>>) -> Result<PingResult, String> {
-    Ok(state.check_ping().await)
+async fn check_ping(
+    cfg: Option<AppConfig>,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<PingResult, String> {
+    Ok(state.check_ping(cfg).await)
 }
 
 #[tauri::command]

@@ -3121,6 +3121,7 @@ async function init() {
   document.getElementById("btn-test-ping").addEventListener("click", async () => {
     const statusEl = document.getElementById("ping-status");
     statusEl.textContent = "Проверяем…";
+    statusEl.style.color = "";
     const tempCfg = {
       ...state.config,
       proxy_enabled: document.getElementById("cfg-proxy-enabled").checked,
@@ -3130,8 +3131,7 @@ async function init() {
       proxy_username: document.getElementById("cfg-proxy-user").value.trim(),
       proxy_password: document.getElementById("cfg-proxy-pass").value,
     };
-    await invoke("save_config", { cfg: tempCfg }).catch(() => {});
-    const res = await invoke("check_ping");
+    const res = await invoke("check_ping", { cfg: tempCfg });
     statusEl.textContent = res.message;
     statusEl.style.color = res.ok ? "#30D158" : "#FF453A";
   });

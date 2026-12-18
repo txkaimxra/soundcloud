@@ -1165,6 +1165,9 @@ final class AudioPlayerManager: ObservableObject {
         currentTime = clamped
 
         if RemoteConnectManager.shared.isControllingRemote {
+            pendingSeekTime = clamped
+            seekLockUntil = Date().addingTimeInterval(3.2)
+            RemoteConnectManager.shared.lockOptimisticSeek(clamped)
             RemoteConnectManager.shared.sendAction("seek", value: clamped)
             updateNowPlayingInfo()
             return

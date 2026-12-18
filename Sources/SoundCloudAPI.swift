@@ -92,6 +92,7 @@ final class SoundCloudAPI: ObservableObject {
         static let cachedClientID = "sc.cached.client_id"
         static let localSavedAlbums = "sc.saved.albums.v1"
         static let localRemovedAlbums = "sc.removed.albums.v1"
+        static let cachedCurrentUser = "sc.cachedCurrentUser.v1"
     }
 
     var recentLibraryCollections: [SCPlaylist] {
@@ -119,6 +120,11 @@ final class SoundCloudAPI: ObservableObject {
         let savedToken = KeychainHelper.readString(account: Keys.tokenKeychain) ?? ""
         self.oauthToken = Self.normalizeToken(savedToken)
         self.clientID = UserDefaults.standard.string(forKey: Keys.cachedClientID) ?? defaultFallbackClientID
+        if !self.oauthToken.isEmpty,
+           let userData = UserDefaults.standard.data(forKey: Keys.cachedCurrentUser),
+           let cachedUser = try? JSONDecoder().decode(SCUser.self, from: userData) {
+            self.currentUser = cachedUser
+        }
         if let data = UserDefaults.standard.data(forKey: Keys.localSavedAlbums),
            let decoded = try? JSONDecoder().decode([SCPlaylist].self, from: data) {
             self.savedAlbums = decoded
@@ -154,6 +160,7 @@ final class SoundCloudAPI: ObservableObject {
     func logout() {
         oauthToken = ""
         KeychainHelper.delete(account: Keys.tokenKeychain)
+        UserDefaults.standard.removeObject(forKey: Keys.cachedCurrentUser)
         currentUser = nil
         likedTracks = []
         likedTrackIDs = []
@@ -202,6 +209,9 @@ final class SoundCloudAPI: ObservableObject {
             do {
                 let me = try await fetchCurrentUser()
                 self.currentUser = me
+                if let encodedUser = try? JSONEncoder().encode(me) {
+                    UserDefaults.standard.set(encodedUser, forKey: Keys.cachedCurrentUser)
+                }
 
                 async let likesTask = fetchLikes(userID: me.id)
                 async let playlistsTask = fetchPlaylists(userID: me.id)

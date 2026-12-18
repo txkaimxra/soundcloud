@@ -169,7 +169,8 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
           function extractAuth(val) {
             if (!val) return;
             var s = String(val);
-            var m = s.match(/(?:OAuth|Bearer)\\s+([A-Za-z0-9_\\-\\.]+)/i);
+            // Перехватываем только постоянный OAuth-токен пользователя (2-...), игнорируя короткоживущие Bearer JWT
+            var m = s.match(/OAuth\\s+(2-[0-9]+-[0-9]+-[A-Za-z0-9_\\-]+)/i);
             if (m && m[1]) report(m[1]);
           }
           var origFetch = window.fetch;
@@ -341,9 +342,12 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
 
         private func deliverIfValid(_ raw: String) {
             let cleaned = SoundCloudAPI.normalizeToken(raw)
+            let lower = cleaned.lowercased()
+            // Игнорируем пустые заглушки и короткоживущие JWT (eyJ...) — нужен постоянный oauth_token
             guard !cleaned.isEmpty,
-                  cleaned.lowercased() != "null",
-                  cleaned.lowercased() != "deleted",
+                  lower != "null",
+                  lower != "deleted",
+                  !cleaned.hasPrefix("eyJ"),
                   cleaned.count >= 8 else { return }
             DispatchQueue.main.async {
                 guard !self.captured else { return }

@@ -227,6 +227,8 @@ final class RemoteConnectManager: ObservableObject {
     private var pendingRemoteVolume: Double? = nil
     private var playStateLockUntil: Date = .distantPast
     private var expectedRemotePlaying: Bool? = nil
+    private var seekLockUntil: Date = .distantPast
+    private var pendingRemoteSeek: Double? = nil
     private var cloudUseDirectFirst: Bool = true
     private var lastSubscribedAccountRoom: String? = nil
     private var cancellables = Set<AnyCancellable>()
@@ -750,6 +752,21 @@ final class RemoteConnectManager: ObservableObject {
             }
         }
 
+        var effectivePos = position
+        if let targetSeek = pendingRemoteSeek {
+            if Date() < seekLockUntil {
+                if abs(position - targetSeek) <= 1.5 {
+                    pendingRemoteSeek = nil
+                    seekLockUntil = .distantPast
+                } else {
+                    effectivePos = existingIdx.map { availableDevices[$0].position } ?? targetSeek
+                }
+            } else {
+                pendingRemoteSeek = nil
+                seekLockUntil = .distantPast
+            }
+        }
+
         let updated = RemotePCDevice(
             id: existingIdx.map { availableDevices[$0].id } ?? roomKey,
             roomKey: roomKey,
@@ -761,7 +778,7 @@ final class RemoteConnectManager: ObservableObject {
             currentTrack: decodedTrack,
             upcomingTracks: decodedUpcoming,
             isPlaying: effectivePlaying,
-            position: position,
+            position: effectivePos,
             duration: duration,
             volume: volume,
             speed: speed,
@@ -1048,6 +1065,15 @@ final class RemoteConnectManager: ObservableObject {
         isControllingRemote = false
         activeDeviceID = nil
         AudioPlayerManager.shared.refreshAfterRemoteDisconnect()
+    }
+
+    func lockOptimisticSeek(_ target: Double) {
+        let clamped = max(0, target)
+        pendingRemoteSeek = clamped
+        seekLockUntil = Date().addingTimeInterval(3.2)
+        if let idx = availableDevices.firstIndex(where: { $0.id == activeDeviceID }) {
+            availableDevices[idx].position = clamped
+        }
     }
 
     func lockOptimisticPlayState(_ playing: Bool) {

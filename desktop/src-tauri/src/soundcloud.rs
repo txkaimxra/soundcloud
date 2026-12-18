@@ -236,21 +236,87 @@ impl SoundCloudState {
         resp.json::<Value>().await.map_err(|e| e.to_string())
     }
 
-    pub async fn check_ping(&self) -> PingResult {
+    pub async fn check_ping(&self, override_cfg: Option<AppConfig>) -> PingResult {
+        let cfg = match override_cfg {
+            Some(c) => c,
+            None => self.config.read().await.clone(),
+        };
+        if cfg.proxy_enabled && (cfg.proxy_host.trim().is_empty() || cfg.proxy_port == 0) {
+            return PingResult {
+                ok: false,
+                latency_ms: 0,
+                message: "Укажите корректный сервер и порт прокси (1–65535).".to_string(),
+            };
+        }
+
+        let mut builder = Client::builder()
+            .timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(6))
+            .user_agent(USER_AGENT);
+
+        if cfg.proxy_enabled {
+            let scheme = if cfg.proxy_type.to_lowercase() == "http" {
+                "http"
+            } else {
+                "socks5h"
+            };
+            let proxy_url = format!("{}://{}:{}", scheme, cfg.proxy_host.trim(), cfg.proxy_port);
+            match Proxy::all(&proxy_url) {
+                Ok(mut p) => {
+                    if !cfg.proxy_username.trim().is_empty() {
+                        p = p.basic_auth(cfg.proxy_username.trim(), &cfg.proxy_password);
+                    }
+                    builder = builder.proxy(p);
+                }
+                Err(e) => {
+                    return PingResult {
+                        ok: false,
+                        latency_ms: 0,
+                        message: format!("Неверный прокси: {}", e),
+                    };
+                }
+            }
+        }
+
+        let test_client = match builder.build() {
+            Ok(c) => c,
+            Err(e) => {
+                return PingResult {
+                    ok: false,
+                    latency_ms: 0,
+                    message: format!("Ошибка клиента прокси: {}", e),
+                };
+            }
+        };
+
         let start = Instant::now();
-        match self.ensure_client_id(false).await {
-            Ok(cid) => {
+        match test_client.get("https://api-v2.soundcloud.com/").send().await {
+            Ok(resp) => {
                 let elapsed = start.elapsed().as_millis() as u64;
-                PingResult {
-                    ok: true,
-                    latency_ms: elapsed,
-                    message: format!("Подключено ({} мс, client_id: {}…)", elapsed, &cid[..cid.len().min(8)]),
+                let code = resp.status().as_u16();
+                if (200..500).contains(&code) {
+                    let via = if cfg.proxy_enabled {
+                        format!("через {}", cfg.proxy_type.to_uppercase())
+                    } else {
+                        "напрямую".to_string()
+                    };
+                    PingResult {
+                        ok: true,
+                        latency_ms: elapsed,
+                        message: format!("Доступен {} • пинг {} мс (HTTP {})", via, elapsed, code),
+                    }
+                } else {
+                    PingResult {
+                        ok: false,
+                        latency_ms: elapsed,
+                        message: format!("Сервер ответил HTTP {} ({} мс)", code, elapsed),
+                    }
                 }
             }
             Err(e) => PingResult {
                 ok: false,
                 latency_ms: 0,
-                message: e,
+                message: format!("Прокси / сеть недоступны: {}", e),
             },
         }
     }
