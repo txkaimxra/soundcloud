@@ -34,6 +34,8 @@ struct SoundCloudAuthSheetView: View {
     @State private var didCaptureToken: Bool = false
     @State private var showManualTokenAlert: Bool = false
     @State private var manualTokenInput: String = ""
+    @State private var diagMessage: String? = nil
+    @State private var forceCheckTrigger: Int = 0
 
     var body: some View {
         NavigationStack {
@@ -41,6 +43,10 @@ struct SoundCloudAuthSheetView: View {
                 SoundCloudWebAuthRepresentable(
                     isLoading: $isLoadingPage,
                     currentHost: $currentURLHost,
+                    forceCheckTrigger: forceCheckTrigger,
+                    onDiagnostic: { msg in
+                        diagMessage = msg
+                    },
                     onTokenFound: { token in
                         guard !didCaptureToken else { return }
                         didCaptureToken = true
@@ -79,6 +85,11 @@ struct SoundCloudAuthSheetView: View {
                         }
                         Menu {
                             Button {
+                                forceCheckTrigger += 1
+                            } label: {
+                                Label("Завершить / проверить вход", systemImage: "checkmark.circle")
+                            }
+                            Button {
                                 showManualTokenAlert = true
                             } label: {
                                 Label("Ввести oauth_token вручную", systemImage: "key.fill")
@@ -105,6 +116,17 @@ struct SoundCloudAuthSheetView: View {
             } message: {
                 Text("Если Apple ID или Google не пускает во встроенном окне, можно войти по cookie oauth_token из браузера.")
             }
+            .alert(
+                "Диагностика входа",
+                isPresented: Binding(
+                    get: { diagMessage != nil },
+                    set: { if !$0 { diagMessage = nil } }
+                )
+            ) {
+                Button("ОК", role: .cancel) {}
+            } message: {
+                Text(diagMessage ?? "")
+            }
         }
     }
 }
@@ -114,10 +136,17 @@ struct SoundCloudAuthSheetView: View {
 private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
     @Binding var isLoading: Bool
     @Binding var currentHost: String
+    var forceCheckTrigger: Int
+    var onDiagnostic: (String) -> Void
     let onTokenFound: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isLoading: $isLoading, currentHost: $currentHost, onTokenFound: onTokenFound)
+        Coordinator(
+            isLoading: $isLoading,
+            currentHost: $currentHost,
+            onDiagnostic: onDiagnostic,
+            onTokenFound: onTokenFound
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -253,7 +282,12 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if context.coordinator.lastForceTrigger != forceCheckTrigger {
+            context.coordinator.lastForceTrigger = forceCheckTrigger
+            context.coordinator.inspectCookies(reportDiagnosticIfMissing: true)
+        }
+    }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         coordinator.detach()
@@ -265,7 +299,9 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver {
         @Binding var isLoading: Bool
         @Binding var currentHost: String
+        let onDiagnostic: (String) -> Void
         let onTokenFound: (String) -> Void
+        var lastForceTrigger: Int = 0
 
         private weak var webView: WKWebView?
         private var popupWebViews: [WKWebView] = []
@@ -275,10 +311,12 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         init(
             isLoading: Binding<Bool>,
             currentHost: Binding<String>,
+            onDiagnostic: @escaping (String) -> Void,
             onTokenFound: @escaping (String) -> Void
         ) {
             self._isLoading = isLoading
             self._currentHost = currentHost
+            self.onDiagnostic = onDiagnostic
             self.onTokenFound = onTokenFound
         }
 
@@ -362,21 +400,60 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
             decisionHandler(.allow)
         }
 
-        private func inspectCookies() {
+        private func inspectCookies(reportDiagnosticIfMissing: Bool = false) {
             guard !captured, let wv = webView else { return }
             let store = wv.configuration.websiteDataStore.httpCookieStore
+            let tokenRegex = try? NSRegularExpression(pattern: #"^2-\d+-\d+-[A-Za-z0-9_\-]+$"#)
+
+            func matchesOAuthValue(_ val: String) -> Bool {
+                let decoded = (val.removingPercentEncoding ?? val).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                let range = NSRange(decoded.startIndex..<decoded.endIndex, in: decoded)
+                return tokenRegex?.firstMatch(in: decoded, range: range) != nil
+            }
+
             store.getAllCookies { [weak self] cookies in
                 guard let self, !self.captured else { return }
-                for cookie in cookies {
-                    let domain = cookie.domain.lowercased()
-                    if cookie.name.lowercased() == "oauth_token", domain.contains("soundcloud.com") {
+                let scCookies = cookies.filter { $0.domain.lowercased().contains("soundcloud") }
+                for cookie in scCookies {
+                    if cookie.name.lowercased().contains("oauth") || matchesOAuthValue(cookie.value) {
                         self.deliverIfValid(cookie.value)
                         return
                     }
                 }
+                if let shared = HTTPCookieStorage.shared.cookies {
+                    for cookie in shared where cookie.domain.lowercased().contains("soundcloud") {
+                        if cookie.name.lowercased().contains("oauth") || matchesOAuthValue(cookie.value) {
+                            self.deliverIfValid(cookie.value)
+                            return
+                        }
+                    }
+                }
+                if reportDiagnosticIfMissing {
+                    let names = scCookies.map { "\($0.name) (\($0.domain))" }.joined(separator: ", ")
+                    let urlStr = wv.url?.absoluteString ?? "nil"
+                    DispatchQueue.main.async {
+                        self.onDiagnostic("URL: \(urlStr)\nCookies SoundCloud (\(scCookies.count)): \(names.isEmpty ? "нет" : names)")
+                    }
+                }
             }
-            // Резервный опрос document.cookie на m.soundcloud.com
-            wv.evaluateJavaScript("(function(){var m=(document.cookie||'').match(/(?:^|;\\s*)oauth_token=([^;]+)/i);return m?m[1]:'';})()") { [weak self] result, _ in
+
+            // Резервный опрос document.cookie, localStorage и sessionStorage на m.soundcloud.com
+            let probeJS = """
+            (function(){
+              var rx = /(2-\\d+-\\d+-[A-Za-z0-9_\\-]+)/;
+              var sources = [document.cookie || ''];
+              try { for (var i=0;i<localStorage.length;i++) sources.push(localStorage.getItem(localStorage.key(i))||''); } catch(e){}
+              try { for (var j=0;j<sessionStorage.length;j++) sources.push(sessionStorage.getItem(sessionStorage.key(j))||''); } catch(e){}
+              for (var s=0;s<sources.length;s++) {
+                var decoded = sources[s];
+                try { decoded = decodeURIComponent(decoded); } catch(e){}
+                var m = decoded.match(rx);
+                if (m && m[1]) return m[1];
+              }
+              return '';
+            })();
+            """
+            wv.evaluateJavaScript(probeJS) { [weak self] result, _ in
                 if let tok = result as? String, !tok.isEmpty {
                     self?.deliverIfValid(tok)
                 }
