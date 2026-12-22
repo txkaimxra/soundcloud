@@ -19,6 +19,32 @@ enum SoundCloudAuthSession {
             await store.removeData(ofTypes: allTypes, for: scRecords)
         }
     }
+
+    /// Тихо проверяет cookies WKWebsiteDataStore.default() и HTTPCookieStorage на актуальный постоянный oauth_token (формат 2-...).
+    static func extractStoredOAuthToken() async -> String? {
+        let store = WKWebsiteDataStore.default()
+        let wkCookies = await store.httpCookieStore.allCookies()
+        let sharedCookies = HTTPCookieStorage.shared.cookies ?? []
+        let scCookies = (wkCookies + sharedCookies).filter {
+            $0.domain.lowercased().contains("soundcloud")
+        }
+
+        // 1. Приоритет: точная cookie oauth_token с валидным постоянным форматом 2-...
+        for cookie in scCookies where cookie.name.lowercased() == "oauth_token" {
+            let cleaned = SoundCloudAPI.normalizeToken(cookie.value.removingPercentEncoding ?? cookie.value)
+            if SoundCloudAPI.isLikelyOAuthToken(cleaned) {
+                return cleaned
+            }
+        }
+        // 2. Резерв: любая cookie SoundCloud, значение которой соответствует 2-...
+        for cookie in scCookies {
+            let cleaned = SoundCloudAPI.normalizeToken(cookie.value.removingPercentEncoding ?? cookie.value)
+            if SoundCloudAPI.isLikelyOAuthToken(cleaned) {
+                return cleaned
+            }
+        }
+        return nil
+    }
 }
 
 // MARK: - Модальный лист авторизации через SoundCloud (WKWebView + перехват oauth_token)
@@ -201,8 +227,8 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
           function extractAuth(val) {
             if (!val) return;
             var s = String(val);
-            // Только OAuth (без короткоживущих Bearer JWT)
-            var m = s.match(/OAuth\\s+([A-Za-z0-9_\\-\\.%]+)/i);
+            // Перехватываем только постоянный oauth_token (2-...), игнорируя короткоживущие Bearer JWT и мусорные заголовки
+            var m = s.match(/OAuth\\s+(2-[0-9]+-[0-9]+-[A-Za-z0-9_\\-]+)/i);
             if (m && m[1]) report(m[1]);
           }
           function extractFromUrl(u) {
@@ -414,18 +440,28 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
             store.getAllCookies { [weak self] cookies in
                 guard let self, !self.captured else { return }
                 let scCookies = cookies.filter { $0.domain.lowercased().contains("soundcloud") }
-                for cookie in scCookies {
-                    if cookie.name.lowercased().contains("oauth") || matchesOAuthValue(cookie.value) {
-                        self.deliverIfValid(cookie.value)
+                let sharedSCCookies = (HTTPCookieStorage.shared.cookies ?? []).filter { $0.domain.lowercased().contains("soundcloud") }
+                let allSC = scCookies + sharedSCCookies
+
+                // 1. Приоритет: точная cookie oauth_token с постоянным форматом 2-...
+                for cookie in allSC where cookie.name.lowercased() == "oauth_token" {
+                    let cleaned = SoundCloudAPI.normalizeToken(cookie.value.removingPercentEncoding ?? cookie.value)
+                    if matchesOAuthValue(cleaned) {
+                        self.deliverIfValid(cleaned)
                         return
                     }
                 }
-                if let shared = HTTPCookieStorage.shared.cookies {
-                    for cookie in shared where cookie.domain.lowercased().contains("soundcloud") {
-                        if cookie.name.lowercased().contains("oauth") || matchesOAuthValue(cookie.value) {
-                            self.deliverIfValid(cookie.value)
-                            return
-                        }
+                // 2. Резерв: любая cookie SoundCloud со значением формата 2-...
+                for cookie in allSC where matchesOAuthValue(cookie.value) {
+                    self.deliverIfValid(cookie.value)
+                    return
+                }
+                // 3. Последний шанс: точная cookie oauth_token, если её формат нестандартный, но не мусор
+                for cookie in allSC where cookie.name.lowercased() == "oauth_token" {
+                    let cleaned = SoundCloudAPI.normalizeToken(cookie.value.removingPercentEncoding ?? cookie.value)
+                    if cleaned.count >= 16 && !cleaned.hasPrefix("eyJ") && cleaned.lowercased() != "deleted" && cleaned.lowercased() != "null" {
+                        self.deliverIfValid(cleaned)
+                        return
                     }
                 }
                 if reportDiagnosticIfMissing {

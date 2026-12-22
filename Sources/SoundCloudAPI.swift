@@ -143,6 +143,22 @@ final class SoundCloudAPI: ObservableObject {
         return cleaned
     }
 
+    nonisolated static func isLikelyOAuthToken(_ raw: String) -> Bool {
+        let cleaned = normalizeToken(raw)
+        guard !cleaned.isEmpty,
+              cleaned.range(of: #"^2-\d+-\d+-[A-Za-z0-9_\-]+$"#, options: .regularExpression) != nil else {
+            return false
+        }
+        return true
+    }
+
+    private func persistRotatedTokenIfNeeded(_ rawToken: String) {
+        let cleaned = Self.normalizeToken(rawToken)
+        guard Self.isLikelyOAuthToken(cleaned), cleaned != oauthToken else { return }
+        self.oauthToken = cleaned
+        KeychainHelper.saveString(cleaned, account: Keys.tokenKeychain)
+    }
+
     // MARK: - Управление аккаунтом и токеном
 
     func updateOAuthToken(_ rawToken: String) async throws {
@@ -1607,6 +1623,22 @@ final class SoundCloudAPI: ObservableObject {
         }
 
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+
+        // Если SoundCloud ротировал oauth_token через Set-Cookie — тихо сохраняем его в Keychain
+        if let httpResponse = response as? HTTPURLResponse,
+           let respURL = httpResponse.url {
+            var headerStrings: [String: String] = [:]
+            for (k, v) in httpResponse.allHeaderFields {
+                if let ks = k as? String, let vs = v as? String {
+                    headerStrings[ks] = vs
+                }
+            }
+            let respCookies = HTTPCookie.cookies(withResponseHeaderFields: headerStrings, for: respURL)
+            for cookie in respCookies where cookie.name.lowercased() == "oauth_token" {
+                persistRotatedTokenIfNeeded(cookie.value.removingPercentEncoding ?? cookie.value)
+            }
+        }
+
         if (200...299).contains(status) {
             return data
         }
@@ -1621,6 +1653,23 @@ final class SoundCloudAPI: ObservableObject {
                     path: path,
                     fullURLString: fullURLString,
                     query: cleanQuery,
+                    body: body,
+                    requiresAuth: requiresAuth,
+                    allowClientIDRetry: false
+                )
+            }
+        }
+
+        // Если SoundCloud вернул 401 по oauth_token — пробуем тихо подхватить свежий oauth_token из cookies WebKit
+        if status == 401 && !oauthToken.isEmpty {
+            if let freshToken = await SoundCloudAuthSession.extractStoredOAuthToken(),
+               freshToken != oauthToken {
+                persistRotatedTokenIfNeeded(freshToken)
+                return try await executeRequest(
+                    method: method,
+                    path: path,
+                    fullURLString: fullURLString,
+                    query: query,
                     body: body,
                     requiresAuth: requiresAuth,
                     allowClientIDRetry: false
