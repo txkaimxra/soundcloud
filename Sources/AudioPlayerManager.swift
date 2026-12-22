@@ -492,6 +492,7 @@ final class AudioPlayerManager: ObservableObject {
     private var backgroundCacheTask: Task<Void, Never>?
     private var radioFetchTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
+    private var bufferingWatchdogTask: Task<Void, Never>?
 
     private var isCrossfading: Bool = false
     private var consecutiveSkippedTracks: Int = 0
@@ -2064,6 +2065,8 @@ final class AudioPlayerManager: ObservableObject {
 
     private func prepareAndPlayAVPlayer(asset: AVURLAsset, fallbackDuration: TimeInterval, initialSeekSeconds: TimeInterval = 0) {
         isUsingDSPEngine = false
+        bufferingWatchdogTask?.cancel()
+        bufferingWatchdogTask = nil
         if let token = itemEndObserver {
             NotificationCenter.default.removeObserver(token)
             itemEndObserver = nil
@@ -2079,6 +2082,8 @@ final class AudioPlayerManager: ObservableObject {
                 guard let self, !self.isUsingDSPEngine else { return }
                 switch status {
                 case .readyToPlay:
+                    self.bufferingWatchdogTask?.cancel()
+                    self.bufferingWatchdogTask = nil
                     self.isBuffering = false
                     let itemSeconds = item.duration.seconds
                     if itemSeconds.isFinite && itemSeconds > 0 {
@@ -2094,6 +2099,8 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     self.updateNowPlayingInfo()
                 case .failed:
+                    self.bufferingWatchdogTask?.cancel()
+                    self.bufferingWatchdogTask = nil
                     if let failedTrack = self.currentTrack {
                         Task { [weak self] in
                             guard let self else { return }
@@ -2130,6 +2137,24 @@ final class AudioPlayerManager: ObservableObject {
         avPlayer.playImmediately(atRate: Float(speedPreset.rawValue))
         isPlaying = true
         updateNowPlayingInfo()
+
+        // Watchdog буферизации: если поток завис на 10с и не перешёл в readyToPlay — плавный fallback на YT Official
+        let expectedTrack = currentTrack
+        bufferingWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard !self.isUsingDSPEngine,
+                  !self.isUsingYouTubeEmbed,
+                  self.isBuffering,
+                  item.status != .readyToPlay,
+                  let track = expectedTrack,
+                  self.currentTrack?.id == track.id else { return }
+            self.showToast("Поток завис — переключаю на резерв…", icon: "arrow.triangle.2.circlepath")
+            let started = await self.attemptYouTubeEmbedFallback(for: track, initialSeekSeconds: initialSeekSeconds)
+            if !started && self.currentTrack?.id == track.id {
+                self.handleLoadFailure(error: SoundCloudAPIError.streamNotFound404)
+            }
+        }
     }
 
     // MARK: - Обложка и динамическая палитра

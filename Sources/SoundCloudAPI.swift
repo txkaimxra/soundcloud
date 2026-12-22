@@ -159,6 +159,32 @@ final class SoundCloudAPI: ObservableObject {
         KeychainHelper.saveString(cleaned, account: Keys.tokenKeychain)
     }
 
+    /// Проверяет текущую сессию через /me, не сбрасывая токен и кэш профиля при ошибке.
+    func verifySessionDiagnostic() async -> (message: String, isError: Bool) {
+        let proxyOn = ProxyURLSessionManager.shared.isEnabled
+        let proxyTag = proxyOn ? "Прокси: вкл" : "Прокси: выкл"
+        let tokenTag: String
+        if oauthToken.isEmpty {
+            return ("Токен отсутствует (\(proxyTag)). Войдите через SoundCloud.", true)
+        } else if Self.isLikelyOAuthToken(oauthToken) {
+            tokenTag = "Токен: OK (2-...)"
+        } else {
+            tokenTag = "Токен: нестандартный формат"
+        }
+
+        do {
+            let me = try await fetchCurrentUser()
+            if let encoded = try? JSONEncoder().encode(me) {
+                UserDefaults.standard.set(encoded, forKey: Keys.cachedCurrentUser)
+            }
+            return ("Сессия активна: \(me.displayName) • \(tokenTag) • \(proxyTag)", false)
+        } catch SoundCloudAPIError.unauthorized {
+            return ("HTTP 401 (SoundCloud отклонил токен) • \(tokenTag) • \(proxyTag). Нажмите «Переподключить SoundCloud».", true)
+        } catch {
+            return ("Нет связи с API: \(error.localizedDescription) • \(tokenTag) • \(proxyTag)", true)
+        }
+    }
+
     // MARK: - Управление аккаунтом и токеном
 
     func updateOAuthToken(_ rawToken: String) async throws {

@@ -431,6 +431,25 @@ private struct AccountSettingsSubView: View {
                 }
 
                 if api.isAuthenticated {
+                    Button {
+                        guard !isAuthenticating else { return }
+                        isAuthenticating = true
+                        authStatusMessage = "Проверяем сессию…"
+                        authStatusIsError = false
+                        Task {
+                            let res = await api.verifySessionDiagnostic()
+                            authStatusMessage = res.message
+                            authStatusIsError = res.isError
+                            isAuthenticating = false
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.shield")
+                            Text("Проверить сессию")
+                        }
+                    }
+                    .disabled(isAuthenticating)
+
                     Button(role: .destructive) {
                         api.logout()
                         authStatusMessage = "Вы вышли из аккаунта. Токен и cookies очищены."
@@ -1080,7 +1099,7 @@ private struct AboutSettingsSubView: View {
                 HStack {
                     Text("Дата выпуска")
                     Spacer()
-                    Text("17 декабря 2026")
+                    Text("22 декабря 2026")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1109,7 +1128,7 @@ private struct AboutSettingsSubView: View {
 
 private extension Bundle {
     var cloudXVersionString: String {
-        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
+        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.3"
     }
 
     var cloudXBuildString: String {
