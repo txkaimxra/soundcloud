@@ -1,5 +1,6 @@
 import Network
 import SwiftUI
+import UIKit
 import WebKit
 
 // MARK: - Очистка WebKit-сессии SoundCloud при выходе
@@ -50,7 +51,7 @@ enum SoundCloudAuthSession {
     private static var activeSilentRefreshWebView: WKWebView?
     private static var activeSilentRefreshTask: Task<String?, Never>?
 
-    /// Тихо обновляет истёкший oauth_token через фоновый WKWebView (используя сохранённые refresh-cookies SoundCloud).
+    /// Тихо обновляет истёкший oauth_token через скрытый WKWebView, прикреплённый к UIWindow (чтобы WebKit реально исполнял JS и refresh-cookies).
     static func silentRefreshOAuthToken(previousToken: String) async -> String? {
         if let existingTask = activeSilentRefreshTask {
             return await existingTask.value
@@ -66,7 +67,8 @@ enum SoundCloudAuthSession {
 
             let config = WKWebViewConfiguration()
             config.websiteDataStore = WKWebsiteDataStore.default()
-            config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+            config.defaultWebpagePreferences.allowsContentJavaScript = true
+            config.defaultWebpagePreferences.preferredContentMode = .desktop
 
             let proxyMgr = ProxyURLSessionManager.shared
             if proxyMgr.isEnabled {
@@ -88,10 +90,17 @@ enum SoundCloudAuthSession {
                 config.websiteDataStore.proxyConfigurations = []
             }
 
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: config)
+            let wv = WKWebView(frame: CGRect(x: -1000, y: -1000, width: 320, height: 480), configuration: config)
+            wv.alpha = 0.001
+            wv.isUserInteractionEnabled = false
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+               let win = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first {
+                win.addSubview(wv)
+            }
             activeSilentRefreshWebView = wv
             defer {
                 wv.stopLoading()
+                wv.removeFromSuperview()
                 activeSilentRefreshWebView = nil
             }
 
@@ -99,8 +108,8 @@ enum SoundCloudAuthSession {
                 wv.load(URLRequest(url: url))
             }
 
-            // Ждём до 7 секунд, пока SoundCloud обновит cookie oauth_token по refresh-сессии
-            for _ in 0..<14 {
+            // Ждём до 5 секунд, пока SoundCloud обновит cookie oauth_token по refresh-сессии
+            for _ in 0..<10 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 if let fresh = await extractStoredOAuthToken(), fresh != previousToken {
                     return fresh
@@ -276,8 +285,8 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
-        // Нативный Safari-суффикс без подделки версии iOS (Apple ID / Google проверяют соответствие версии ОС)
-        config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+        // Нативный Desktop-режим iOS Safari: SoundCloud отдаёт постоянный 2-... oauth_token (как на ПК), не короткоживущий мобильный JWT
+        config.defaultWebpagePreferences.preferredContentMode = .desktop
 
         // JS-перехватчик Authorization: OAuth ..., document.cookie, localStorage и URL-параметров (резервный канал к WKHTTPCookieStore)
         let hookJS = """
@@ -399,6 +408,8 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         private var popupWebViews: [WKWebView] = []
         private var cookieTimer: Timer?
         private var captured = false
+        private var pendingJWTToken: String?
+        private var pendingJWTWorkItem: DispatchWorkItem?
 
         init(
             isLoading: Binding<Bool>,
@@ -424,6 +435,9 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
         func detach() {
             cookieTimer?.invalidate()
             cookieTimer = nil
+            pendingJWTWorkItem?.cancel()
+            pendingJWTWorkItem = nil
+            pendingJWTToken = nil
             for popup in popupWebViews {
                 popup.removeFromSuperview()
             }
@@ -563,11 +577,31 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
                   lower != "null",
                   lower != "deleted",
                   cleaned.count >= 8 else { return }
-            DispatchQueue.main.async {
-                guard !self.captured else { return }
-                self.captured = true
-                self.detach()
-                self.onTokenFound(cleaned)
+
+            // Постоянный 2-... oauth_token отдаём мгновенно; если пришёл короткоживущий JWT (eyJ...) — ждём 2.5с, вдруг следом придёт постоянный 2-...
+            if SoundCloudAPI.isLikelyOAuthToken(cleaned) {
+                DispatchQueue.main.async {
+                    guard !self.captured else { return }
+                    self.pendingJWTWorkItem?.cancel()
+                    self.pendingJWTWorkItem = nil
+                    self.captured = true
+                    self.detach()
+                    self.onTokenFound(cleaned)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    guard !self.captured else { return }
+                    self.pendingJWTToken = cleaned
+                    guard self.pendingJWTWorkItem == nil else { return }
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, !self.captured, let tok = self.pendingJWTToken else { return }
+                        self.captured = true
+                        self.detach()
+                        self.onTokenFound(tok)
+                    }
+                    self.pendingJWTWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+                }
             }
         }
     }

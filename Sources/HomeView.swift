@@ -591,11 +591,28 @@ struct HomeView: View {
                     Spacer()
                 }
             } else if pages.isEmpty {
-                Text("Рекомендации появятся после загрузки вашей медиатеки.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 16)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(api.lastErrorMessage ?? "Рекомендации появятся после загрузки вашей медиатеки.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                    if api.lastErrorMessage != nil {
+                        HStack(spacing: 12) {
+                            Button("Повторить") {
+                                Task { try? await api.bootstrapAllData() }
+                            }
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(theme.accentColor)
+
+                            Button("Открыть настройки") {
+                                onOpenSettings()
+                            }
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 16) {

@@ -1128,7 +1128,7 @@ private struct AboutSettingsSubView: View {
 
 private extension Bundle {
     var cloudXVersionString: String {
-        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.5"
+        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.6"
     }
 
     var cloudXBuildString: String {
