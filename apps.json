@@ -17,15 +17,15 @@
       "tintColor": "007AFF",
       "category": "entertainment",
       "version": "2.0.6",
-      "versionDate": "2026-12-23T08:35:00Z",
-      "versionDescription": "Автообновляемая сборка Cloud X 2.0.6",
+      "versionDate": "2026-12-23T15:40:56Z",
+      "versionDescription": "add GBox/AltStore apps.json source repo with automatic GitHub Releases publishing",
       "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.6/CloudX-2.0.6.ipa",
       "size": 4763445,
       "versions": [
         {
           "version": "2.0.6",
-          "date": "2026-12-23T08:35:00Z",
-          "localizedDescription": "Автообновляемая сборка Cloud X 2.0.6",
+          "date": "2026-12-23T15:40:56Z",
+          "localizedDescription": "add GBox/AltStore apps.json source repo with automatic GitHub Releases publishing",
           "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.6/CloudX-2.0.6.ipa",
           "size": 4763445
         }
