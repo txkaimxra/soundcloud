@@ -20,7 +20,7 @@ settings:
     ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     ENABLE_BITCODE: NO
-    MARKETING_VERSION: "2.0.4"
+    MARKETING_VERSION: "2.0.5"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -59,7 +59,7 @@ targets:
         CFBundleDevelopmentRegion: ru
         CFBundleLocalizations:
           - ru
-        CFBundleShortVersionString: "2.0.4"
+        CFBundleShortVersionString: "2.0.5"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleIcons:
           CFBundlePrimaryIcon:

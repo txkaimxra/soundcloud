@@ -91,28 +91,32 @@ struct FullPlayerView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let windowInsets = Self.currentWindowSafeAreaInsets
-            let rawTop = max(geo.safeAreaInsets.top, windowInsets.top)
-            let safeTop = rawTop > 20 ? rawTop : 59
-            let safeBottom = max(geo.safeAreaInsets.bottom, windowInsets.bottom)
-            let artworkSide = min(geo.size.width - 48, geo.size.height * 0.42)
-            let isFullBleed = (centerMode == .artwork && theme.artworkStyle == .fullBleed)
-
-            ZStack(alignment: .top) {
-                // Живой насыщенный MeshGradient-фон на чистом Metal (120Hz без лишнего GPU-блюра)
-                AnimatedMeshPlayerBackground(
-                    palette: player.currentPalette,
-                    isPlaying: player.isPlaying && dismissDragOffset == 0
-                )
+        ZStack {
+            // Базовый чёрный + живой MeshGradient ВНЕ GeometryReader — всегда заполняют 100% zoom-портала с первого кадра
+            Color.black
                 .ignoresSafeArea()
 
-                // Режим Full-Bleed: обложка на весь верх, плавно растворяющаяся в фон
-                if isFullBleed {
-                    fullBleedBackdrop(width: geo.size.width, height: geo.size.height * 0.56)
-                        .ignoresSafeArea(edges: .top)
-                        .transition(.opacity)
-                }
+            AnimatedMeshPlayerBackground(
+                palette: player.currentPalette,
+                isPlaying: player.isPlaying && dismissDragOffset == 0
+            )
+            .ignoresSafeArea()
+
+            GeometryReader { geo in
+                let windowInsets = Self.currentWindowSafeAreaInsets
+                let rawTop = max(geo.safeAreaInsets.top, windowInsets.top)
+                let safeTop = rawTop > 20 ? rawTop : 59
+                let safeBottom = max(geo.safeAreaInsets.bottom, windowInsets.bottom)
+                let artworkSide = min(geo.size.width - 48, geo.size.height * 0.42)
+                let isFullBleed = (centerMode == .artwork && theme.artworkStyle == .fullBleed)
+
+                ZStack(alignment: .top) {
+                    // Режим Full-Bleed: обложка на весь верх, плавно растворяющаяся в фон
+                    if isFullBleed {
+                        fullBleedBackdrop(width: geo.size.width, height: geo.size.height * 0.56)
+                            .ignoresSafeArea(edges: .top)
+                            .transition(.opacity)
+                    }
 
                 // Полностью скрытый за экраном MPVolumeView вынесен в .background ниже, чтобы не ломать zoom-снапшот
 
@@ -219,17 +223,17 @@ struct FullPlayerView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Color.black)
             .background {
                 HiddenVolumeController(controller: volumeController)
                     .frame(width: 1, height: 1)
                     .opacity(0.001)
                     .allowsHitTesting(false)
             }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
         .ignoresSafeArea()
+        .preferredColorScheme(.dark)
         .environment(\.colorScheme, .dark)
         .onAppear {
             player.refreshOutputRouteName()
@@ -1667,7 +1671,6 @@ private struct AnimatedMeshPlayerBackground: View {
                     endPoint: .bottom
                 )
             }
-            .drawingGroup(opaque: true)
             .animation(.easeInOut(duration: 0.75), value: palette)
         }
     }

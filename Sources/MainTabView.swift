@@ -88,6 +88,8 @@ struct MainTabView: View {
         }
     }
 
+    @Namespace private var playerNamespace
+
     var body: some View {
         ZStack(alignment: .top) {
             // Скрытый хост WKWebView (>= 220x220 по требованиям YouTube IFrame API) для резервного плеера YT Official
@@ -136,6 +138,11 @@ struct MainTabView: View {
                         isFullPlayerPresented = true
                     }
                 )
+                .matchedTransitionSource(id: "miniPlayer", in: playerNamespace) { source in
+                    source
+                        .background(.clear)
+                        .clipShape(Capsule())
+                }
             }
 
             // Глобальный стеклянный ToastOverlay (1.8 сек, хаптик) для всех вкладок
@@ -155,8 +162,9 @@ struct MainTabView: View {
                     isFullPlayerPresented = false
                 }
             )
+            .preferredColorScheme(.dark)
             .presentationBackground(.black)
-            .environment(\.colorScheme, .dark)
+            .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerNamespace))
         }
         .sheet(isPresented: $isSettingsPresented) {
             SettingsSheetView()
