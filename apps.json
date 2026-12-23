@@ -1,0 +1,36 @@
+{
+  "name": "Cloud X Repo",
+  "identifier": "com.txkaimxra.repo",
+  "subtitle": "Личный репозиторий приложений (Cloud X и другие проекты)",
+  "description": "Автоматически обновляемый источник IPA-сборок для GBox / Feather / AltStore.",
+  "iconURL": "https://raw.githubusercontent.com/txkaimxra/soundcloud/main/Resources/AlternateIcons/AppIconMinimal%403x.png",
+  "website": "https://github.com/txkaimxra/soundcloud",
+  "sourceURL": "https://raw.githubusercontent.com/txkaimxra/soundcloud/main/apps.json",
+  "apps": [
+    {
+      "name": "Cloud X",
+      "bundleIdentifier": "com.scmusic.SCMusic",
+      "developerName": "txkaimxra",
+      "subtitle": "Минималистичный клиент SoundCloud в стиле Apple Music iOS 26",
+      "localizedDescription": "Cloud X — кастомный клиент SoundCloud для iOS 26 с Liquid Glass интерфейсом, чистым динамическим диапазоном (6-полосный EQ, Preamp +12 дБ, Slowed/Nightcore), синхронизированными текстами песен, офлайн-кэшем и Cloud X Connect для управления ПК.",
+      "iconURL": "https://raw.githubusercontent.com/txkaimxra/soundcloud/main/Resources/AlternateIcons/AppIconMinimal%403x.png",
+      "tintColor": "007AFF",
+      "category": "entertainment",
+      "version": "2.0.6",
+      "versionDate": "2026-12-23T08:35:00Z",
+      "versionDescription": "Автообновляемая сборка Cloud X 2.0.6",
+      "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.6/CloudX-2.0.6.ipa",
+      "size": 4763445,
+      "versions": [
+        {
+          "version": "2.0.6",
+          "date": "2026-12-23T08:35:00Z",
+          "localizedDescription": "Автообновляемая сборка Cloud X 2.0.6",
+          "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.6/CloudX-2.0.6.ipa",
+          "size": 4763445
+        }
+      ]
+    }
+  ],
+  "news": []
+}

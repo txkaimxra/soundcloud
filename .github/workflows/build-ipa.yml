@@ -8,6 +8,7 @@ on:
     paths-ignore:
       - 'desktop/**'
       - '.github/workflows/build-windows.yml'
+      - 'apps.json'
   pull_request:
     branches:
       - main
@@ -22,6 +23,8 @@ jobs:
   build-ipa:
     name: Сборка SCMusic.ipa (macOS + Xcode 26 + XcodeGen)
     runs-on: macos-15-intel
+    permissions:
+      contents: write
 
     steps:
       - name: Клонирование репозитория
@@ -132,3 +135,66 @@ jobs:
           path: SCMusic.ipa
           if-no-files-found: error
           retention-days: 30
+
+      - name: Публикация GitHub Release и обновление GBox apps.json
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "Payload/SCMusic.app/Info.plist")
+          APP_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "Payload/SCMusic.app/Info.plist")
+          IPA_NAME="CloudX-${APP_VERSION}.ipa"
+          TAG_NAME="v${APP_VERSION}"
+          cp -f SCMusic.ipa "$IPA_NAME"
+          IPA_SIZE=$(stat -f%z "$IPA_NAME")
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$IPA_NAME" --clobber
+          else
+            gh release create "$TAG_NAME" "$IPA_NAME" \
+              --title "Cloud X ${APP_VERSION} (#${APP_BUILD})" \
+              --notes "${COMMIT_MSG}"
+          fi
+
+          python3 - "$APP_VERSION" "$IPA_NAME" "$IPA_SIZE" "$COMMIT_MSG" << 'PY'
+          import datetime, json, sys
+          ver, ipa_name, size_str, notes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          size = int(size_str)
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          dl_url = f"https://github.com/txkaimxra/soundcloud/releases/download/v{ver}/{ipa_name}"
+
+          with open("apps.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          for app in data.get("apps", []):
+              if app.get("bundleIdentifier") == "com.scmusic.SCMusic":
+                  app["version"] = ver
+                  app["versionDate"] = now_iso
+                  app["versionDescription"] = notes
+                  app["downloadURL"] = dl_url
+                  app["size"] = size
+                  versions = [v for v in app.get("versions", []) if v.get("version") != ver]
+                  versions.insert(0, {
+                      "version": ver,
+                      "date": now_iso,
+                      "localizedDescription": notes,
+                      "downloadURL": dl_url,
+                      "size": size,
+                  })
+                  app["versions"] = versions[:12]
+                  break
+
+          with open("apps.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update GBox apps.json for Cloud X ${APP_VERSION} [skip ci]"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
