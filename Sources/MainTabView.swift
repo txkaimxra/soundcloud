@@ -141,7 +141,7 @@ struct MainTabView: View {
                 .matchedTransitionSource(id: "miniPlayer", in: playerNamespace) { source in
                     source
                         .background(.clear)
-                        .clipShape(Capsule())
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 }
             }
 
