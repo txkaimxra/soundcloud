@@ -20,7 +20,7 @@ enum SoundCloudAuthSession {
         }
     }
 
-    /// Тихо проверяет cookies WKWebsiteDataStore.default() и HTTPCookieStorage на актуальный постоянный oauth_token (формат 2-...).
+    /// Тихо проверяет cookies WKWebsiteDataStore.default() и HTTPCookieStorage на актуальный oauth_token (любого валидного формата, как на ПК).
     static func extractStoredOAuthToken() async -> String? {
         let store = WKWebsiteDataStore.default()
         let wkCookies = await store.httpCookieStore.allCookies()
@@ -29,10 +29,11 @@ enum SoundCloudAuthSession {
             $0.domain.lowercased().contains("soundcloud")
         }
 
-        // 1. Приоритет: точная cookie oauth_token с валидным постоянным форматом 2-...
+        // 1. Приоритет: точная cookie oauth_token (любой валидный токен, включая 2-... и JWT eyJ...)
         for cookie in scCookies where cookie.name.lowercased() == "oauth_token" {
             let cleaned = SoundCloudAPI.normalizeToken(cookie.value.removingPercentEncoding ?? cookie.value)
-            if SoundCloudAPI.isLikelyOAuthToken(cleaned) {
+            let lower = cleaned.lowercased()
+            if cleaned.count >= 8 && lower != "null" && lower != "deleted" {
                 return cleaned
             }
         }
@@ -44,6 +45,72 @@ enum SoundCloudAuthSession {
             }
         }
         return nil
+    }
+
+    private static var activeSilentRefreshWebView: WKWebView?
+    private static var activeSilentRefreshTask: Task<String?, Never>?
+
+    /// Тихо обновляет истёкший oauth_token через фоновый WKWebView (используя сохранённые refresh-cookies SoundCloud).
+    static func silentRefreshOAuthToken(previousToken: String) async -> String? {
+        if let existingTask = activeSilentRefreshTask {
+            return await existingTask.value
+        }
+
+        let task = Task<String?, Never> { @MainActor in
+            defer { activeSilentRefreshTask = nil }
+
+            // Сначала проверим, не обновился ли cookie уже в хранилище
+            if let existing = await extractStoredOAuthToken(), existing != previousToken {
+                return existing
+            }
+
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = WKWebsiteDataStore.default()
+            config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+
+            let proxyMgr = ProxyURLSessionManager.shared
+            if proxyMgr.isEnabled {
+                let trimmedHost = proxyMgr.host.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedHost.isEmpty,
+                   let portNum = UInt16(proxyMgr.portString.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   let port = NWEndpoint.Port(rawValue: portNum) {
+                    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(trimmedHost), port: port)
+                    var proxyCfg: ProxyConfiguration = (proxyMgr.proxyType == .socks5)
+                        ? ProxyConfiguration(socksv5Proxy: endpoint)
+                        : ProxyConfiguration(httpCONNECTProxy: endpoint)
+                    let user = proxyMgr.username.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !user.isEmpty {
+                        proxyCfg.applyCredential(username: user, password: proxyMgr.password)
+                    }
+                    config.websiteDataStore.proxyConfigurations = [proxyCfg]
+                }
+            } else {
+                config.websiteDataStore.proxyConfigurations = []
+            }
+
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: config)
+            activeSilentRefreshWebView = wv
+            defer {
+                wv.stopLoading()
+                activeSilentRefreshWebView = nil
+            }
+
+            if let url = URL(string: "https://soundcloud.com/discover") {
+                wv.load(URLRequest(url: url))
+            }
+
+            // Ждём до 7 секунд, пока SoundCloud обновит cookie oauth_token по refresh-сессии
+            for _ in 0..<14 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if let fresh = await extractStoredOAuthToken(), fresh != previousToken {
+                    return fresh
+                }
+            }
+            return nil
+        }
+
+        activeSilentRefreshTask = task
+        return await task.value
     }
 }
 
@@ -221,15 +288,14 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
             if (!tok) return;
             var s = String(tok).trim().replace(/^["']|["']$/g, '');
             try { s = decodeURIComponent(s); } catch(e) {}
-            if (s.length < 8 || s.indexOf('eyJ') === 0 || s.toLowerCase() === 'null' || s.toLowerCase() === 'deleted') return;
+            if (s.length < 8 || s.toLowerCase() === 'null' || s.toLowerCase() === 'deleted') return;
             try { window.webkit.messageHandlers.scAuthToken.postMessage(s); } catch(e) {}
           }
           function extractAuth(val) {
             if (!val) return;
             var s = String(val);
-            // Перехватываем только постоянный oauth_token (2-...), игнорируя короткоживущие Bearer JWT и мусорные заголовки
-            var m = s.match(/OAuth\\s+(2-[0-9]+-[0-9]+-[A-Za-z0-9_\\-]+)/i);
-            if (m && m[1]) report(m[1]);
+            var m = s.match(/(?:OAuth|Bearer)\\s+([A-Za-z0-9_\\-\\.%]+)/i);
+            if (m && m[1] && m[1].length >= 16) report(m[1]);
           }
           function extractFromUrl(u) {
             if (!u) return;
@@ -443,10 +509,11 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
                 let sharedSCCookies = (HTTPCookieStorage.shared.cookies ?? []).filter { $0.domain.lowercased().contains("soundcloud") }
                 let allSC = scCookies + sharedSCCookies
 
-                // 1. Приоритет: точная cookie oauth_token с постоянным форматом 2-...
+                // 1. Приоритет: точная cookie oauth_token (любой валидный токен — и 2-..., и JWT eyJ..., как на ПК)
                 for cookie in allSC where cookie.name.lowercased() == "oauth_token" {
                     let cleaned = SoundCloudAPI.normalizeToken(cookie.value.removingPercentEncoding ?? cookie.value)
-                    if matchesOAuthValue(cleaned) {
+                    let lower = cleaned.lowercased()
+                    if cleaned.count >= 8 && lower != "deleted" && lower != "null" {
                         self.deliverIfValid(cleaned)
                         return
                     }
@@ -455,14 +522,6 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
                 for cookie in allSC where matchesOAuthValue(cookie.value) {
                     self.deliverIfValid(cookie.value)
                     return
-                }
-                // 3. Последний шанс: точная cookie oauth_token, если её формат нестандартный, но не мусор
-                for cookie in allSC where cookie.name.lowercased() == "oauth_token" {
-                    let cleaned = SoundCloudAPI.normalizeToken(cookie.value.removingPercentEncoding ?? cookie.value)
-                    if cleaned.count >= 16 && !cleaned.hasPrefix("eyJ") && cleaned.lowercased() != "deleted" && cleaned.lowercased() != "null" {
-                        self.deliverIfValid(cleaned)
-                        return
-                    }
                 }
                 if reportDiagnosticIfMissing {
                     let names = scCookies.map { "\($0.name) (\($0.domain))" }.joined(separator: ", ")
@@ -500,11 +559,9 @@ private struct SoundCloudWebAuthRepresentable: UIViewRepresentable {
             let decoded = raw.removingPercentEncoding ?? raw
             let cleaned = SoundCloudAPI.normalizeToken(decoded)
             let lower = cleaned.lowercased()
-            // Игнорируем пустые заглушки и короткоживущие JWT (eyJ...) — нужен постоянный oauth_token
             guard !cleaned.isEmpty,
                   lower != "null",
                   lower != "deleted",
-                  !cleaned.hasPrefix("eyJ"),
                   cleaned.count >= 8 else { return }
             DispatchQueue.main.async {
                 guard !self.captured else { return }

@@ -154,7 +154,11 @@ final class SoundCloudAPI: ObservableObject {
 
     private func persistRotatedTokenIfNeeded(_ rawToken: String) {
         let cleaned = Self.normalizeToken(rawToken)
-        guard Self.isLikelyOAuthToken(cleaned), cleaned != oauthToken else { return }
+        let lower = cleaned.lowercased()
+        guard cleaned.count >= 8,
+              lower != "null",
+              lower != "deleted",
+              cleaned != oauthToken else { return }
         self.oauthToken = cleaned
         KeychainHelper.saveString(cleaned, account: Keys.tokenKeychain)
     }
@@ -1686,10 +1690,11 @@ final class SoundCloudAPI: ObservableObject {
             }
         }
 
-        // Если SoundCloud вернул 401 по oauth_token — пробуем тихо подхватить свежий oauth_token из cookies WebKit
+        // Если SoundCloud вернул 401 по oauth_token — пробуем тихо обновить oauth_token из WebKit-сессии (с refresh-cookies)
         if status == 401 && !oauthToken.isEmpty {
-            if let freshToken = await SoundCloudAuthSession.extractStoredOAuthToken(),
-               freshToken != oauthToken {
+            let previousTok = oauthToken
+            if let freshToken = await SoundCloudAuthSession.silentRefreshOAuthToken(previousToken: previousTok),
+               freshToken != previousTok {
                 persistRotatedTokenIfNeeded(freshToken)
                 return try await executeRequest(
                     method: method,
