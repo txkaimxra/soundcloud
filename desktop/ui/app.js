@@ -820,6 +820,23 @@ async function playResolvedSoundCloud(res, track, seq = playSeq, opts = {}) {
   }
 
   updateMediaSession(track);
+
+  // Watchdog буферизации (10с): если поток завис и не стартовал — плавный fallback на YT Official (как на iOS 2.0.6)
+  if (shouldPlay) {
+    setTimeout(async () => {
+      if (seq !== playSeq || state.playbackMode !== "audio" || state.currentTrack?.id !== track.id) return;
+      if (audio.readyState >= 2 || audio.currentTime > 0.25 || audio.paused) return;
+      try {
+        showToast("Поток завис — переключаю на резерв…");
+        const sources = await invoke("sc_find_audio_sources", { track });
+        if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
+        const ytCand = (sources || []).find((s) => s.kind === "youtube" && s.video_id);
+        if (ytCand) {
+          await playYouTubeCandidate(ytCand, track, seq, opts);
+        }
+      } catch {}
+    }, 10000);
+  }
 }
 
 async function playYouTubeCandidate(cand, track, seq = playSeq, opts = {}) {
@@ -2195,15 +2212,23 @@ function openSettingsModal() {
   const c = state.config;
   const acctCard = document.getElementById("settings-account-card");
   const loginBtn = document.getElementById("btn-sc-web-login");
+  const verifyBtn = document.getElementById("btn-sc-verify");
   const logoutBtn = document.getElementById("btn-sc-logout");
+  const diagEl = document.getElementById("sc-session-diag");
+  if (diagEl) {
+    diagEl.textContent = "";
+    diagEl.style.color = "";
+  }
   if (c.oauth_token && c.oauth_token.trim()) {
     const uname = state.me?.username || "Подключён";
     if (acctCard) acctCard.textContent = `Аккаунт SoundCloud: ${uname} (авторизован)`;
     if (loginBtn) loginBtn.textContent = "Переподключить SoundCloud";
+    verifyBtn?.classList.remove("hidden");
     logoutBtn?.classList.remove("hidden");
   } else {
     if (acctCard) acctCard.textContent = "Войдите через официальное окно SoundCloud — токен сохранится автоматически, без ручного копирования.";
     if (loginBtn) loginBtn.textContent = "Войти через SoundCloud";
+    verifyBtn?.classList.add("hidden");
     logoutBtn?.classList.add("hidden");
   }
   document.getElementById("cfg-proxy-enabled").checked = !!c.proxy_enabled;
@@ -3204,6 +3229,32 @@ async function init() {
   };
   document.getElementById("btn-sc-web-login")?.addEventListener("click", () => {
     invoke("open_soundcloud_login").catch((e) => showToast(String(e)));
+  });
+  document.getElementById("btn-sc-verify")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-sc-verify");
+    const diagEl = document.getElementById("sc-session-diag");
+    if (!diagEl) return;
+    if (btn) btn.disabled = true;
+    diagEl.style.color = "";
+    diagEl.textContent = "Проверяем сессию…";
+    const tok = (state.config?.oauth_token || "").trim();
+    const proxyTag = state.config?.proxy_enabled ? "Прокси: вкл" : "Прокси: выкл";
+    const tokenTag = !tok
+      ? "Токен отсутствует"
+      : /^2-\d+-\d+-[A-Za-z0-9_\-]+$/.test(tok)
+      ? "Токен: OK (2-...)"
+      : "Токен: нестандартный формат";
+    try {
+      const me = await invoke("sc_get_me");
+      state.me = me;
+      diagEl.style.color = "#34c759";
+      diagEl.textContent = `Сессия активна: ${me?.username || "OK"} • ${tokenTag} • ${proxyTag}`;
+    } catch (e) {
+      diagEl.style.color = "#ff453a";
+      diagEl.textContent = `Ошибка сессии: ${String(e)} • ${tokenTag} • ${proxyTag}`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
   document.getElementById("btn-sc-logout")?.addEventListener("click", async () => {
     try {
