@@ -76,6 +76,10 @@
             <svg viewBox="0 0 20 20" width="17" height="17"><rect x="3" y="10.5" width="3.2" height="6.5" rx="1.1" fill="currentColor"/><rect x="8.4" y="6.5" width="3.2" height="10.5" rx="1.1" fill="currentColor"/><rect x="13.8" y="3" width="3.2" height="14" rx="1.1" fill="currentColor"/></svg>
             <span>Статистика</span>
           </button>
+          <button class="side-item" data-route="chat" title="Сообщения">
+            <svg viewBox="0 0 20 20" width="17" height="17"><path d="M4.2 4.5h11.6A2.2 2.2 0 0 1 18 6.7v6.6a2.2 2.2 0 0 1-2.2 2.2H9l-3.6 2.7c-.5.4-1.2 0-1.2-.6v-2.1H4.2A2.2 2.2 0 0 1 2 13.3V6.7a2.2 2.2 0 0 1 2.2-2.2z" fill="currentColor"/></svg>
+            <span>Сообщения</span>
+          </button>
 
           <div id="sidebar-albums-wrap" class="hidden">
             <div class="side-section-label">Избранные альбомы</div>
@@ -304,6 +308,38 @@
               <div id="sc-session-diag" class="field-hint" style="margin-top:10px"></div>
               <div class="field-hint" style="margin-top:12px">Если SoundCloud недоступен в вашей сети, сначала включите прокси во вкладке «Сеть и прокси».</div>
             </section>
+
+            <section id="settings-profile-edit" class="settings-group hidden" style="margin-top:18px">
+              <h3>Редактирование профиля SoundCloud</h3>
+              <div class="profile-edit-ava-row">
+                <img id="prof-ava-preview" class="profile-edit-ava" alt="" />
+                <div style="display:flex;flex-direction:column;gap:6px">
+                  <label class="btn-secondary" style="display:inline-flex;align-items:center;cursor:pointer;width:fit-content">
+                    <span>Изменить аватарку</span>
+                    <input id="prof-ava-file" type="file" accept="image/*" style="display:none" />
+                  </label>
+                  <div class="field-hint" style="margin:0">Изменения применяются напрямую на SoundCloud и видны всем.</div>
+                </div>
+              </div>
+              <div class="grid-2" style="margin-top:10px">
+                <div>
+                  <label class="field-label">Ник (Username)</label>
+                  <input id="prof-username" class="text-input" type="text" placeholder="Username" />
+                </div>
+                <div>
+                  <label class="field-label">Имя</label>
+                  <input id="prof-fullname" class="text-input" type="text" placeholder="Отображаемое имя" />
+                </div>
+              </div>
+              <label class="field-label">Город</label>
+              <input id="prof-city" class="text-input" type="text" placeholder="Город" />
+              <label class="field-label">О себе</label>
+              <textarea id="prof-bio" class="text-input" rows="3" placeholder="Описание профиля…"></textarea>
+              <div style="display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap">
+                <button id="btn-save-profile" class="btn-primary">Сохранить на SoundCloud</button>
+                <span id="prof-save-status" class="field-hint" style="margin:0"></span>
+              </div>
+            </section>
           </div>
 
           <div class="settings-pane" data-spane="network">
@@ -434,9 +470,9 @@
             <section class="settings-group">
               <h3>Сведения о сборке</h3>
               <div class="about-meta-list">
-                <div class="about-meta-row"><span>Версия</span><strong>2.0.6</strong></div>
-                <div class="about-meta-row"><span>Номер билда</span><strong>#40</strong></div>
-                <div class="about-meta-row"><span>Дата выпуска</span><strong>23 декабря 2026</strong></div>
+                <div class="about-meta-row"><span>Версия</span><strong>2.0.8</strong></div>
+                <div class="about-meta-row"><span>Номер билда</span><strong>#43</strong></div>
+                <div class="about-meta-row"><span>Дата выпуска</span><strong>27 декабря 2026</strong></div>
               </div>
             </section>
             <section class="settings-group">
@@ -504,6 +540,7 @@
     <div class="ctx-sep"></div>
     <button data-ctx="go_artist">Перейти к артисту</button>
     <button data-ctx="sources">Выбрать источник звука</button>
+    <button data-ctx="share_chat">Отправить в чат…</button>
     <button data-ctx="copy_link">Скопировать ссылку</button>
   </div>
 
@@ -560,6 +597,17 @@
         <button class="icon-btn-sm modal-close" data-close="modal-add-playlist">✕</button>
       </div>
       <div id="add-playlist-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Share Track To Chat Modal -->
+  <div id="modal-share-chat" class="modal-backdrop">
+    <div class="modal-card" style="max-width:460px">
+      <div class="modal-header">
+        <h2>Отправить трек в чат</h2>
+        <button class="icon-btn-sm modal-close" data-close="modal-share-chat">✕</button>
+      </div>
+      <div id="share-chat-body" class="modal-body"></div>
     </div>
   </div>
 

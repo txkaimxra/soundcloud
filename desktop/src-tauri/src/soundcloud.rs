@@ -329,6 +329,141 @@ impl SoundCloudState {
         Ok(me)
     }
 
+    pub async fn update_profile(
+        &self,
+        username: String,
+        full_name: Option<String>,
+        description: Option<String>,
+        city: Option<String>,
+        avatar_data_uri: Option<String>,
+    ) -> Result<Value, String> {
+        let uid = self.resolve_uid().await?;
+        let mut payload = serde_json::Map::new();
+        payload.insert("username".to_string(), Value::String(username.trim().to_string()));
+        if let Some(fnm) = full_name {
+            let t = fnm.trim().to_string();
+            payload.insert("first_name".to_string(), Value::String(t.clone()));
+            payload.insert("full_name".to_string(), Value::String(t));
+        }
+        if let Some(desc) = description {
+            payload.insert("description".to_string(), Value::String(desc.trim().to_string()));
+        }
+        if let Some(ct) = city {
+            payload.insert("city".to_string(), Value::String(ct.trim().to_string()));
+        }
+        if let Some(ava) = avatar_data_uri {
+            if !ava.trim().is_empty() {
+                payload.insert("avatar_image_data".to_string(), Value::String(ava));
+            }
+        }
+        let body = Value::Object(payload);
+        let updated = self
+            .api_json_mutate(reqwest::Method::PUT, &format!("/users/{}", uid), &body)
+            .await?;
+        Ok(updated)
+    }
+
+    pub async fn get_conversations(&self) -> Result<Vec<Value>, String> {
+        let uid = self.resolve_uid().await?;
+        let val = self
+            .api_get(
+                &format!("/users/{}/conversations", uid),
+                &[
+                    ("limit", "30".to_string()),
+                    ("offset", "0".to_string()),
+                    ("linked_partitioning", "1".to_string()),
+                ],
+                true,
+            )
+            .await?;
+        Ok(val
+            .get("collection")
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub async fn get_conversation_messages(
+        &self,
+        peer_id: i64,
+        conversation_id: Option<String>,
+    ) -> Result<Vec<Value>, String> {
+        let uid = self.resolve_uid().await?;
+        let primary = format!("/users/{}/conversations/{}/messages", uid, peer_id);
+        let q = [
+            ("limit", "40".to_string()),
+            ("offset", "0".to_string()),
+            ("linked_partitioning", "1".to_string()),
+        ];
+        let val = match self.api_get(&primary, &q, true).await {
+            Ok(v) => v,
+            Err(err) => {
+                if let Some(cid) = conversation_id {
+                    let cid_t = cid.trim();
+                    if !cid_t.is_empty() && cid_t != peer_id.to_string() {
+                        self.api_get(
+                            &format!("/users/{}/conversations/{}/messages", uid, cid_t),
+                            &q,
+                            true,
+                        )
+                        .await?
+                    } else {
+                        return Err(err);
+                    }
+                } else {
+                    return Err(err);
+                }
+            }
+        };
+        let mut msgs = val
+            .get("collection")
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
+        msgs.reverse();
+        Ok(msgs)
+    }
+
+    pub async fn send_message(&self, peer_id: i64, content: String) -> Result<Value, String> {
+        let uid = self.resolve_uid().await?;
+        let trimmed = content.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("Пустое сообщение".to_string());
+        }
+        let body = serde_json::json!({ "contents": trimmed });
+        self.api_json_mutate(
+            reqwest::Method::POST,
+            &format!("/users/{}/conversations/{}", uid, peer_id),
+            &body,
+        )
+        .await
+    }
+
+    pub async fn mark_conversation_read(&self, peer_id: i64) -> Result<(), String> {
+        let uid = self.resolve_uid().await?;
+        let _ = self
+            .api_mutate(
+                reqwest::Method::PUT,
+                &format!("/users/{}/conversations/{}/read", uid, peer_id),
+            )
+            .await;
+        Ok(())
+    }
+
+    pub async fn resolve_url(&self, raw_url: &str) -> Result<Value, String> {
+        let mut target = raw_url.trim().to_string();
+        if target.to_lowercase().contains("on.soundcloud.com") {
+            let client = self.client.read().await.clone();
+            if let Ok(resp) = client.get(&target).send().await {
+                let final_u = resp.url().to_string();
+                if final_u.to_lowercase().contains("soundcloud.com") {
+                    target = final_u;
+                }
+            }
+        }
+        self.api_get("/resolve", &[("url", target)], false).await
+    }
+
     async fn resolve_uid(&self) -> Result<i64, String> {
         if let Some(uid) = *self.current_user_id.read().await {
             return Ok(uid);

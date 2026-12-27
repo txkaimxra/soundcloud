@@ -1479,6 +1479,11 @@ async function renderCurrentView() {
     return;
   }
 
+  if (v.type === "chat") {
+    renderChatPage(main);
+    return;
+  }
+
   if (v.type === "home") {
     main.innerHTML = `
       <h1 class="page-title">Главная</h1>
@@ -2214,22 +2219,41 @@ function openSettingsModal() {
   const loginBtn = document.getElementById("btn-sc-web-login");
   const verifyBtn = document.getElementById("btn-sc-verify");
   const logoutBtn = document.getElementById("btn-sc-logout");
+  const profEditBox = document.getElementById("settings-profile-edit");
   const diagEl = document.getElementById("sc-session-diag");
   if (diagEl) {
     diagEl.textContent = "";
     diagEl.style.color = "";
   }
+  const profStatusEl = document.getElementById("prof-save-status");
+  if (profStatusEl) {
+    profStatusEl.textContent = "";
+    profStatusEl.style.color = "";
+  }
+  pendingProfileAvatarDataUri = null;
   if (c.oauth_token && c.oauth_token.trim()) {
     const uname = state.me?.username || "Подключён";
     if (acctCard) acctCard.textContent = `Аккаунт SoundCloud: ${uname} (авторизован)`;
     if (loginBtn) loginBtn.textContent = "Переподключить SoundCloud";
     verifyBtn?.classList.remove("hidden");
     logoutBtn?.classList.remove("hidden");
+    profEditBox?.classList.remove("hidden");
+    const avaPreview = document.getElementById("prof-ava-preview");
+    if (avaPreview) avaPreview.src = artworkUrl(state.me?.avatar_url) || "";
+    const uIn = document.getElementById("prof-username");
+    const fnIn = document.getElementById("prof-fullname");
+    const cIn = document.getElementById("prof-city");
+    const bIn = document.getElementById("prof-bio");
+    if (uIn) uIn.value = state.me?.username || "";
+    if (fnIn) fnIn.value = state.me?.full_name || "";
+    if (cIn) cIn.value = state.me?.city || "";
+    if (bIn) bIn.value = state.me?.description || "";
   } else {
     if (acctCard) acctCard.textContent = "Войдите через официальное окно SoundCloud — токен сохранится автоматически, без ручного копирования.";
     if (loginBtn) loginBtn.textContent = "Войти через SoundCloud";
     verifyBtn?.classList.add("hidden");
     logoutBtn?.classList.add("hidden");
+    profEditBox?.classList.add("hidden");
   }
   document.getElementById("cfg-proxy-enabled").checked = !!c.proxy_enabled;
   document.getElementById("cfg-proxy-type").value = c.proxy_type || "socks5";
@@ -2812,6 +2836,585 @@ function renderStatsPage(main) {
 
 function renderAccountStatsUI() {}
 
+// =====================================================================
+// Profile Editing (Avatar, Username, Full Name, City, Bio)
+// =====================================================================
+let pendingProfileAvatarDataUri = null;
+
+function setupProfileEditorUI() {
+  const fileIn = document.getElementById("prof-ava-file");
+  fileIn?.addEventListener("change", () => {
+    const file = fileIn.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 512;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        pendingProfileAvatarDataUri = canvas.toDataURL("image/jpeg", 0.84);
+        const preview = document.getElementById("prof-ava-preview");
+        if (preview) preview.src = pendingProfileAvatarDataUri;
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
+  document.getElementById("btn-save-profile")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-save-profile");
+    const statusEl = document.getElementById("prof-save-status");
+    const username = (document.getElementById("prof-username")?.value || "").trim();
+    const fullName = (document.getElementById("prof-fullname")?.value || "").trim();
+    const city = (document.getElementById("prof-city")?.value || "").trim();
+    const description = (document.getElementById("prof-bio")?.value || "").trim();
+    if (!username) {
+      if (statusEl) {
+        statusEl.style.color = "#ff453a";
+        statusEl.textContent = "Укажите ник.";
+      }
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (statusEl) {
+      statusEl.style.color = "";
+      statusEl.textContent = "Сохраняем…";
+    }
+    try {
+      const updated = await invoke("sc_update_profile", {
+        username,
+        fullName,
+        description,
+        city,
+        avatarDataUri: pendingProfileAvatarDataUri,
+      });
+      state.me = updated || (await invoke("sc_get_me"));
+      pendingProfileAvatarDataUri = null;
+      const sideName = document.getElementById("sidebar-username");
+      if (sideName && state.me?.username) sideName.textContent = state.me.username;
+      const sideAva = document.getElementById("sidebar-avatar");
+      if (sideAva && state.me?.avatar_url) {
+        sideAva.innerHTML = `<img src="${esc(artworkUrl(state.me.avatar_url))}" style="width:100%;height:100%;object-fit:cover;border-radius:50%" />`;
+      }
+      if (statusEl) {
+        statusEl.style.color = "#34c759";
+        statusEl.textContent = "Профиль обновлён на SoundCloud.";
+      }
+      showToast("Профиль SoundCloud обновлён");
+    } catch (e) {
+      if (statusEl) {
+        statusEl.style.color = "#ff453a";
+        statusEl.textContent = `Ошибка: ${String(e)}`;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+// =====================================================================
+// Built-in SoundCloud Chat (Cross-Platform iOS <-> PC)
+// =====================================================================
+const chatRuntime = {
+  conversations: [],
+  activePeer: null,
+  activeConvId: null,
+  messages: [],
+  resolvedTracks: {},
+  pollTimer: null,
+  searchQuery: "",
+  searchUsers: [],
+};
+
+function chatPeerOf(conv) {
+  const users = Array.isArray(conv?.users) ? conv.users : [];
+  const myId = state.me?.id;
+  return users.find((u) => u && u.id !== myId) || users[0] || null;
+}
+
+function extractScUrlFromText(text) {
+  const m = String(text || "").match(/https?:\/\/(?:(?:m|on)\.)?soundcloud\.com\/[^\s<>")]+/i);
+  if (!m) return null;
+  return m[0].replace(/[.,!?;:]+$/, "");
+}
+
+function stripScUrlFromText(text) {
+  return String(text || "")
+    .replace(/https?:\/\/(?:(?:m|on)\.)?soundcloud\.com\/[^\s<>")]+/gi, "")
+    .trim();
+}
+
+function chatSenderId(msg) {
+  if (typeof msg?.sender_id === "number") return msg.sender_id;
+  if (typeof msg?.sender?.id === "number") return msg.sender.id;
+  const urn = String(msg?.sender_urn || "");
+  const parts = urn.split(":");
+  const last = Number(parts[parts.length - 1]);
+  return Number.isFinite(last) && last > 0 ? last : null;
+}
+
+async function resolveChatTrackCard(url) {
+  if (!url) return null;
+  if (chatRuntime.resolvedTracks[url] !== undefined) return chatRuntime.resolvedTracks[url];
+  try {
+    const res = await invoke("sc_resolve_url", { url });
+    let tr = null;
+    if (res?.kind === "track" || (res?.id && res?.media)) {
+      tr = res;
+    } else if (res?.kind === "playlist" && Array.isArray(res.tracks) && res.tracks.length) {
+      tr = res.tracks[0];
+    }
+    chatRuntime.resolvedTracks[url] = tr;
+    return tr;
+  } catch {
+    chatRuntime.resolvedTracks[url] = null;
+    return null;
+  }
+}
+
+function stopChatPolling() {
+  if (chatRuntime.pollTimer) {
+    clearInterval(chatRuntime.pollTimer);
+    chatRuntime.pollTimer = null;
+  }
+}
+
+async function renderChatPage(main) {
+  stopChatPolling();
+  if (!state.config?.oauth_token?.trim()) {
+    main.innerHTML = `
+      <div class="page-head"><h1>Сообщения</h1></div>
+      <div class="empty-state">
+        <p>Войдите в аккаунт SoundCloud в Настройках, чтобы переписываться и отправлять треки друзьям.</p>
+        <button id="chat-open-settings" class="btn-primary" style="margin-top:12px">Открыть настройки</button>
+      </div>
+    `;
+    document.getElementById("chat-open-settings")?.addEventListener("click", openSettingsModal);
+    return;
+  }
+
+  main.innerHTML = `
+    <div class="page-head" style="display:flex;align-items:center;justify-content:space-between">
+      <h1>Сообщения</h1>
+      <button id="chat-refresh-btn" class="btn-secondary">Обновить</button>
+    </div>
+    <div class="chat-shell">
+      <div class="chat-sidebar">
+        <div class="chat-sidebar-head">
+          <input id="chat-user-search" class="text-input" type="text" placeholder="Найти друга по нику…" value="${esc(chatRuntime.searchQuery)}" />
+        </div>
+        <div id="chat-conv-list" class="chat-conv-list">
+          <div class="field-hint" style="padding:12px">Загружаем диалоги…</div>
+        </div>
+      </div>
+      <div id="chat-thread-pane" class="chat-thread">
+        <div class="empty-state" style="margin:auto">Выберите диалог слева или найдите друга по нику SoundCloud.</div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("chat-refresh-btn")?.addEventListener("click", async () => {
+    await refreshChatConversations();
+    if (chatRuntime.activePeer) await refreshActiveChatMessages(false);
+  });
+
+  const searchIn = document.getElementById("chat-user-search");
+  let searchDebounce = null;
+  searchIn?.addEventListener("input", () => {
+    chatRuntime.searchQuery = searchIn.value.trim();
+    clearTimeout(searchDebounce);
+    if (chatRuntime.searchQuery.length < 2) {
+      chatRuntime.searchUsers = [];
+      paintChatConvList();
+      return;
+    }
+    searchDebounce = setTimeout(async () => {
+      try {
+        const res = await invoke("sc_search", { query: chatRuntime.searchQuery });
+        chatRuntime.searchUsers = Array.isArray(res?.artists) ? res.artists.slice(0, 12) : [];
+      } catch {
+        chatRuntime.searchUsers = [];
+      }
+      paintChatConvList();
+    }, 320);
+  });
+
+  await refreshChatConversations();
+  if (chatRuntime.activePeer) {
+    paintChatThreadShell();
+    await refreshActiveChatMessages(true);
+  }
+
+  chatRuntime.pollTimer = setInterval(async () => {
+    if (state.currentView?.type !== "chat") {
+      stopChatPolling();
+      return;
+    }
+    if (chatRuntime.activePeer) {
+      await refreshActiveChatMessages(false);
+    }
+  }, 6000);
+}
+
+async function refreshChatConversations() {
+  try {
+    const list = await invoke("sc_get_conversations");
+    chatRuntime.conversations = Array.isArray(list) ? list : [];
+  } catch (e) {
+    showToast(`Не удалось загрузить диалоги: ${String(e)}`);
+  }
+  paintChatConvList();
+}
+
+function paintChatConvList() {
+  const listEl = document.getElementById("chat-conv-list");
+  if (!listEl) return;
+
+  const items = [];
+  if (chatRuntime.searchUsers.length) {
+    items.push(`<div class="side-section-label" style="padding:4px 8px">Поиск SoundCloud</div>`);
+    for (const u of chatRuntime.searchUsers) {
+      const active = chatRuntime.activePeer?.id === u.id ? " active" : "";
+      items.push(`
+        <button class="chat-conv-item${active}" data-chat-uid="${u.id}" data-chat-src="search">
+          <img class="chat-conv-ava" src="${esc(artworkUrl(u.avatar_url))}" onerror="this.style.visibility='hidden'" />
+          <div class="chat-conv-meta">
+            <div class="chat-conv-name">${esc(u.username || u.full_name || "Пользователь")}</div>
+            <div class="chat-conv-prev">Написать сообщение</div>
+          </div>
+        </button>
+      `);
+    }
+  }
+
+  if (chatRuntime.conversations.length) {
+    items.push(`<div class="side-section-label" style="padding:4px 8px">Диалоги</div>`);
+    for (const c of chatRuntime.conversations) {
+      const peer = chatPeerOf(c);
+      if (!peer) continue;
+      const active = chatRuntime.activePeer?.id === peer.id ? " active" : "";
+      const prev = c.messages?.[0]?.content || c.summary || "Открыть диалог";
+      const unread = c.read === false ? `<span class="chat-unread-dot"></span>` : "";
+      items.push(`
+        <button class="chat-conv-item${active}" data-chat-uid="${peer.id}" data-chat-cid="${esc(String(c.id || ""))}" data-chat-src="conv">
+          <img class="chat-conv-ava" src="${esc(artworkUrl(peer.avatar_url))}" onerror="this.style.visibility='hidden'" />
+          <div class="chat-conv-meta">
+            <div class="chat-conv-name">${esc(peer.username || peer.full_name || "Пользователь")}</div>
+            <div class="chat-conv-prev">${esc(prev)}</div>
+          </div>
+          ${unread}
+        </button>
+      `);
+    }
+  }
+
+  const seenIds = new Set(chatRuntime.conversations.map((c) => chatPeerOf(c)?.id).filter(Boolean));
+  const followList = (state.followings || []).filter((u) => u && !seenIds.has(u.id)).slice(0, 15);
+  if (followList.length) {
+    items.push(`<div class="side-section-label" style="padding:4px 8px">Ваши подписки</div>`);
+    for (const u of followList) {
+      const active = chatRuntime.activePeer?.id === u.id ? " active" : "";
+      items.push(`
+        <button class="chat-conv-item${active}" data-chat-uid="${u.id}" data-chat-src="follow">
+          <img class="chat-conv-ava" src="${esc(artworkUrl(u.avatar_url))}" onerror="this.style.visibility='hidden'" />
+          <div class="chat-conv-meta">
+            <div class="chat-conv-name">${esc(u.username || u.full_name || "Пользователь")}</div>
+            <div class="chat-conv-prev">@${esc(u.username || "")}</div>
+          </div>
+        </button>
+      `);
+    }
+  }
+
+  if (!items.length) {
+    listEl.innerHTML = `<div class="field-hint" style="padding:12px">Диалогов пока нет — введите ник друга выше.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = items.join("");
+  listEl.querySelectorAll("[data-chat-uid]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const uid = Number(btn.dataset.chatUid);
+      const cid = btn.dataset.chatCid || null;
+      const src = btn.dataset.chatSrc;
+      let peer = null;
+      if (src === "search") peer = chatRuntime.searchUsers.find((u) => u.id === uid);
+      else if (src === "follow") peer = (state.followings || []).find((u) => u.id === uid);
+      else peer = chatPeerOf(chatRuntime.conversations.find((c) => chatPeerOf(c)?.id === uid));
+      if (!peer) return;
+      chatRuntime.activePeer = peer;
+      chatRuntime.activeConvId = cid;
+      paintChatConvList();
+      paintChatThreadShell();
+      await refreshActiveChatMessages(true);
+      invoke("sc_mark_conversation_read", { peerId: peer.id }).catch(() => {});
+    });
+  });
+}
+
+function paintChatThreadShell() {
+  const pane = document.getElementById("chat-thread-pane");
+  const peer = chatRuntime.activePeer;
+  if (!pane || !peer) return;
+  pane.innerHTML = `
+    <div class="chat-thread-head">
+      <img class="chat-conv-ava" src="${esc(artworkUrl(peer.avatar_url))}" onerror="this.style.visibility='hidden'" />
+      <div>
+        <div class="chat-conv-name" style="font-size:15px">${esc(peer.username || peer.full_name || "Пользователь")}</div>
+        <div class="chat-conv-prev">Сообщения SoundCloud</div>
+      </div>
+    </div>
+    <div id="chat-messages-box" class="chat-messages">
+      <div class="field-hint">Загружаем сообщения…</div>
+    </div>
+    <div class="chat-composer">
+      <button id="chat-attach-current" class="chat-attach-btn" title="Отправить текущий трек">♪</button>
+      <input id="chat-msg-input" class="text-input" type="text" placeholder="Написать сообщение…" autocomplete="off" />
+      <button id="chat-send-btn" class="btn-primary">Отправить</button>
+    </div>
+  `;
+
+  const input = document.getElementById("chat-msg-input");
+  const sendNow = async (overrideText = null) => {
+    const txt = (overrideText !== null ? overrideText : input?.value || "").trim();
+    if (!txt || !chatRuntime.activePeer) return;
+    const sendBtn = document.getElementById("chat-send-btn");
+    if (sendBtn) sendBtn.disabled = true;
+    try {
+      const sent = await invoke("sc_send_message", { peerId: chatRuntime.activePeer.id, content: txt });
+      if (input && overrideText === null) input.value = "";
+      chatRuntime.messages.push(
+        sent && (sent.content || sent.contents)
+          ? sent
+          : { content: txt, sender_id: state.me?.id, sent_at: new Date().toISOString() }
+      );
+      await paintChatMessages(true);
+    } catch (e) {
+      showToast(`Ошибка отправки: ${String(e)}`);
+    } finally {
+      if (sendBtn) sendBtn.disabled = false;
+    }
+  };
+
+  document.getElementById("chat-send-btn")?.addEventListener("click", () => sendNow());
+  input?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendNow();
+    }
+  });
+  document.getElementById("chat-attach-current")?.addEventListener("click", () => {
+    const tr = state.currentTrack;
+    if (!tr?.permalink_url) {
+      showToast("Сначала включите трек SoundCloud");
+      return;
+    }
+    const prefix = (input?.value || "").trim();
+    const composed = prefix ? `${prefix}\n${tr.permalink_url}` : tr.permalink_url;
+    if (input) input.value = "";
+    sendNow(composed);
+  });
+}
+
+async function refreshActiveChatMessages(scrollToBottom = false) {
+  const peer = chatRuntime.activePeer;
+  if (!peer) return;
+  try {
+    const msgs = await invoke("sc_get_messages", {
+      peerId: peer.id,
+      conversationId: chatRuntime.activeConvId,
+    });
+    const prevCount = chatRuntime.messages.length;
+    chatRuntime.messages = Array.isArray(msgs) ? msgs : [];
+    await paintChatMessages(scrollToBottom || chatRuntime.messages.length > prevCount);
+  } catch (e) {
+    const box = document.getElementById("chat-messages-box");
+    if (box && !chatRuntime.messages.length) {
+      box.innerHTML = `<div class="field-hint" style="color:#ff453a">Ошибка загрузки: ${esc(String(e))}</div>`;
+    }
+  }
+}
+
+async function paintChatMessages(scrollBottom) {
+  const box = document.getElementById("chat-messages-box");
+  if (!box) return;
+  if (!chatRuntime.messages.length) {
+    box.innerHTML = `<div class="field-hint" style="margin:auto">Сообщений пока нет — напишите привет или отправьте трек кнопкой ♪.</div>`;
+    return;
+  }
+
+  const urlsToResolve = new Set();
+  const rowsHtml = chatRuntime.messages.map((m, idx) => {
+    const text = m.content || m.contents || "";
+    const isMine = chatSenderId(m) === state.me?.id;
+    const scUrl = extractScUrlFromText(text);
+    let cardHtml = "";
+    let cleanText = text;
+    if (scUrl) {
+      cleanText = stripScUrlFromText(text);
+      const cached = chatRuntime.resolvedTracks[scUrl];
+      if (cached === undefined) {
+        urlsToResolve.add(scUrl);
+        cardHtml = `<div class="chat-track-card"><div class="field-hint" style="margin:0">Загружаем трек…</div></div>`;
+      } else if (cached) {
+        const isPlayingThis = state.currentTrack?.id === cached.id && !audio.paused;
+        cardHtml = `
+          <div class="chat-track-card">
+            <button class="chat-track-play" data-chat-play-url="${esc(scUrl)}" title="Воспроизвести">
+              <img src="${esc(artworkUrl(cached.artwork_url, cached.user))}" onerror="this.style.visibility='hidden'" />
+              <span class="chat-track-play-overlay">${isPlayingThis ? "❚❚" : "▶"}</span>
+            </button>
+            <div class="chat-track-meta">
+              <div class="chat-track-title">${esc(cached.title || "Трек")}</div>
+              <div class="chat-track-artist">${esc(cached.user?.username || "")}</div>
+              <div class="chat-track-dur">${formatSec(trackDurSec(cached))}</div>
+            </div>
+          </div>
+        `;
+      } else {
+        cardHtml = `<div class="chat-bubble">${esc(scUrl)}</div>`;
+      }
+    }
+    const bubbleHtml = cleanText ? `<div class="chat-bubble">${esc(cleanText)}</div>` : "";
+    return `<div class="chat-msg-row${isMine ? " mine" : ""}" data-midx="${idx}">${cardHtml}${bubbleHtml}</div>`;
+  });
+
+  box.innerHTML = rowsHtml.join("");
+  box.querySelectorAll("[data-chat-play-url]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tr = chatRuntime.resolvedTracks[btn.dataset.chatPlayUrl];
+      if (!tr) return;
+      if (state.currentTrack?.id === tr.id) {
+        togglePlayPause();
+      } else {
+        playTrack(tr, [tr]);
+      }
+      setTimeout(() => paintChatMessages(false), 180);
+    });
+  });
+
+  if (scrollBottom) {
+    box.scrollTop = box.scrollHeight;
+  }
+
+  if (urlsToResolve.size) {
+    await Promise.all([...urlsToResolve].map((u) => resolveChatTrackCard(u)));
+    if (state.currentView?.type === "chat") {
+      await paintChatMessages(scrollBottom);
+    }
+  }
+}
+
+async function openShareTrackToChatModal(track) {
+  const modal = document.getElementById("modal-share-chat");
+  const body = document.getElementById("share-chat-body");
+  if (!modal || !body || !track) return;
+  if (!state.config?.oauth_token?.trim()) {
+    showToast("Сначала войдите в SoundCloud в Настройках");
+    return;
+  }
+
+  modal.classList.add("open");
+  if (!chatRuntime.conversations.length) {
+    try {
+      const list = await invoke("sc_get_conversations");
+      chatRuntime.conversations = Array.isArray(list) ? list : [];
+    } catch {}
+  }
+
+  const seen = new Set();
+  const contacts = [];
+  for (const c of chatRuntime.conversations) {
+    const p = chatPeerOf(c);
+    if (p && !seen.has(p.id)) { seen.add(p.id); contacts.push(p); }
+  }
+  for (const f of state.followings || []) {
+    if (f && !seen.has(f.id)) { seen.add(f.id); contacts.push(f); }
+  }
+
+  body.innerHTML = `
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+      <img src="${esc(artworkUrl(track.artwork_url, track.user))}" style="width:46px;height:46px;border-radius:8px;object-fit:cover;background:var(--surface-hover)" />
+      <div style="min-width:0">
+        <div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(track.title || "Трек")}</div>
+        <div style="font-size:12px;color:var(--text-secondary)">${esc(track.user?.username || "")}</div>
+      </div>
+    </div>
+    <input id="share-chat-comment" class="text-input" type="text" placeholder="Комментарий (необязательно)…" style="margin-bottom:10px" />
+    <input id="share-chat-search" class="text-input" type="text" placeholder="Поиск друга по нику…" style="margin-bottom:10px" />
+    <div id="share-chat-list" style="max-height:280px;overflow-y:auto"></div>
+  `;
+
+  const paintList = (users) => {
+    const listEl = document.getElementById("share-chat-list");
+    if (!listEl) return;
+    if (!users.length) {
+      listEl.innerHTML = `<div class="field-hint">Нет контактов — введите ник друга выше.</div>`;
+      return;
+    }
+    listEl.innerHTML = users.slice(0, 20).map((u) => `
+      <div class="share-chat-contact-row">
+        <div class="share-chat-contact-left">
+          <img class="chat-conv-ava" style="width:34px;height:34px" src="${esc(artworkUrl(u.avatar_url))}" onerror="this.style.visibility='hidden'" />
+          <div style="min-width:0">
+            <div style="font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(u.username || u.full_name || "Пользователь")}</div>
+            <div style="font-size:11.5px;color:var(--text-secondary)">@${esc(u.username || "")}</div>
+          </div>
+        </div>
+        <button class="btn-primary" style="padding:6px 12px;font-size:12.5px" data-send-peer="${u.id}">Отправить</button>
+      </div>
+    `).join("");
+
+    listEl.querySelectorAll("[data-send-peer]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const peerId = Number(btn.dataset.sendPeer);
+        const url = track.permalink_url || "";
+        if (!url) {
+          showToast("У трека нет ссылки SoundCloud");
+          return;
+        }
+        const comment = (document.getElementById("share-chat-comment")?.value || "").trim();
+        const payload = comment ? `${comment}\n${url}` : url;
+        btn.disabled = true;
+        btn.textContent = "…";
+        try {
+          await invoke("sc_send_message", { peerId, content: payload });
+          btn.textContent = "Отправлено";
+          showToast("Трек отправлен в чат");
+        } catch (e) {
+          btn.disabled = false;
+          btn.textContent = "Отправить";
+          showToast(`Ошибка: ${String(e)}`);
+        }
+      });
+    });
+  };
+
+  paintList(contacts);
+  const sIn = document.getElementById("share-chat-search");
+  let sTimer = null;
+  sIn?.addEventListener("input", () => {
+    const q = sIn.value.trim();
+    clearTimeout(sTimer);
+    if (q.length < 2) { paintList(contacts); return; }
+    sTimer = setTimeout(async () => {
+      try {
+        const res = await invoke("sc_search", { query: q });
+        paintList(Array.isArray(res?.artists) ? res.artists : []);
+      } catch {
+        paintList(contacts);
+      }
+    }, 300);
+  });
+}
+
 function buildEqUI() {
   const box = document.getElementById("eq-bands");
   box.innerHTML = EQ_LABELS.map((lbl, i) => `
@@ -3340,6 +3943,8 @@ async function init() {
         navigate({ type: "artist", artist: tr.user });
       } else if (act === "sources") {
         openAudioSourcePicker(tr);
+      } else if (act === "share_chat") {
+        openShareTrackToChatModal(tr);
       } else if (act === "copy_link") {
         const url = tr.permalink_url || "";
         if (url) {
@@ -3352,6 +3957,7 @@ async function init() {
 
   setupPlaylistModalsUI();
   setupConnectUI();
+  setupProfileEditorUI();
   navigate({ type: "home" });
   await bootstrapData();
 

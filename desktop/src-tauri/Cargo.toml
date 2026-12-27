@@ -1,6 +1,6 @@
 [package]
 name = "soundcloud-plus"
-version = "2.0.6"
+version = "2.0.8"
 description = "Cloud X Desktop Client"
 authors = ["Cloud X"]
 edition = "2021"

@@ -161,6 +161,59 @@ async fn sc_get_me(state: State<'_, Arc<SoundCloudState>>) -> Result<Value, Stri
 }
 
 #[tauri::command]
+async fn sc_update_profile(
+    username: String,
+    full_name: Option<String>,
+    description: Option<String>,
+    city: Option<String>,
+    avatar_data_uri: Option<String>,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state
+        .update_profile(username, full_name, description, city, avatar_data_uri)
+        .await
+}
+
+#[tauri::command]
+async fn sc_get_conversations(state: State<'_, Arc<SoundCloudState>>) -> Result<Vec<Value>, String> {
+    state.get_conversations().await
+}
+
+#[tauri::command]
+async fn sc_get_messages(
+    peer_id: i64,
+    conversation_id: Option<String>,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Vec<Value>, String> {
+    state.get_conversation_messages(peer_id, conversation_id).await
+}
+
+#[tauri::command]
+async fn sc_send_message(
+    peer_id: i64,
+    content: String,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.send_message(peer_id, content).await
+}
+
+#[tauri::command]
+async fn sc_mark_conversation_read(
+    peer_id: i64,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<(), String> {
+    state.mark_conversation_read(peer_id).await
+}
+
+#[tauri::command]
+async fn sc_resolve_url(
+    url: String,
+    state: State<'_, Arc<SoundCloudState>>,
+) -> Result<Value, String> {
+    state.resolve_url(&url).await
+}
+
+#[tauri::command]
 async fn sc_get_likes(state: State<'_, Arc<SoundCloudState>>) -> Result<Vec<Value>, String> {
     state.get_likes().await
 }
@@ -626,6 +679,12 @@ pub fn run() {
             get_proxy_port,
             check_ping,
             sc_get_me,
+            sc_update_profile,
+            sc_get_conversations,
+            sc_get_messages,
+            sc_send_message,
+            sc_mark_conversation_read,
+            sc_resolve_url,
             sc_get_likes,
             sc_get_playlists,
             sc_get_playlist_tracks,
