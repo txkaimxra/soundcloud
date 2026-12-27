@@ -14,6 +14,8 @@ enum AppNavigationRoute: Hashable {
     case artist(SCUser)
     case release(ReleaseDetailTarget)
     case collection(CollectionDetailMode)
+    case chat
+    case chatThread(SCUser, String?)
 }
 
 @MainActor
@@ -45,6 +47,10 @@ private struct AppRouteDestinationsModifier: ViewModifier {
                     ReleaseDetailView(target: target)
                 case .collection(let mode):
                     PlaylistDetailView(mode: mode)
+                case .chat:
+                    ChatInboxView()
+                case .chatThread(let peer, let convID):
+                    ChatThreadView(peer: peer, conversationID: convID)
                 }
             }
     }
@@ -69,7 +75,6 @@ struct MainTabView: View {
     @State private var fullPlayerInitialMode: PlayerCenterMode = .artwork
     @State private var isSettingsPresented: Bool = false
     @State private var isConnectPresented: Bool = false
-    @State private var isChatPresented: Bool = false
 
     @State private var homePath = NavigationPath()
     @State private var streamPath = NavigationPath()
@@ -105,7 +110,7 @@ struct MainTabView: View {
                         HomeView(
                             onOpenSettings: { isSettingsPresented = true },
                             onOpenConnect: { isConnectPresented = true },
-                            onOpenChat: { isChatPresented = true }
+                            onOpenChat: { homePath.append(AppNavigationRoute.chat) }
                         )
                         .withAppRouteDestinations()
                     }
@@ -175,11 +180,6 @@ struct MainTabView: View {
         }
         .sheet(isPresented: $isConnectPresented) {
             ConnectDevicesSheetView()
-                .preferredColorScheme(theme.themeMode.preferredColorScheme)
-                .tint(theme.accentColor)
-        }
-        .sheet(isPresented: $isChatPresented) {
-            ChatInboxView()
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
         }

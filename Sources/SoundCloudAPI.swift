@@ -1583,7 +1583,7 @@ final class SoundCloudAPI: ObservableObject {
         description: String?,
         city: String?,
         avatarJPEGData: Data?
-    ) async throws -> SCUser {
+    ) async throws -> (user: SCUser, avatarUpdated: Bool) {
         guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
         let uid: Int
         if let cur = currentUser?.id {
@@ -1591,6 +1591,7 @@ final class SoundCloudAPI: ObservableObject {
         } else {
             uid = try await fetchCurrentUser().id
         }
+        let previousAvatarURL = currentUser?.avatarURL
 
         var payload: [String: Any] = [
             "username": username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1606,9 +1607,6 @@ final class SoundCloudAPI: ObservableObject {
         if let city {
             payload["city"] = city.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let avatarJPEGData {
-            payload["avatar_image_data"] = "data:image/jpeg;base64,\(avatarJPEGData.base64EncodedString())"
-        }
 
         let bodyData = try JSONSerialization.data(withJSONObject: payload)
         let data = try await executeRequest(
@@ -1621,19 +1619,95 @@ final class SoundCloudAPI: ObservableObject {
             allowClientIDRetry: true
         )
 
+        var avatarUploadSucceeded = (avatarJPEGData == nil)
+        if let avatarJPEGData {
+            avatarUploadSucceeded = await uploadUserAvatar(uid: uid, jpegData: avatarJPEGData)
+        }
+
         let updatedUser: SCUser
-        if let decoded = try? JSONDecoder().decode(SCUser.self, from: data) {
+        if avatarJPEGData != nil {
+            updatedUser = (try? await fetchCurrentUser())
+                ?? (try? JSONDecoder().decode(SCUser.self, from: data))
+                ?? currentUser!
+        } else if let decoded = try? JSONDecoder().decode(SCUser.self, from: data) {
             updatedUser = decoded
         } else {
             updatedUser = try await fetchCurrentUser()
         }
+
+        let newAva = updatedUser.avatarURL ?? ""
+        let actuallyChangedAvatar = avatarJPEGData != nil && !newAva.isEmpty && !newAva.lowercased().contains("default_avatar") && (newAva != previousAvatarURL || avatarUploadSucceeded)
 
         self.currentUser = updatedUser
         if let encoded = try? JSONEncoder().encode(updatedUser) {
             UserDefaults.standard.set(encoded, forKey: Keys.cachedCurrentUser)
         }
         ArtworkMemoryCache.shared.clear()
-        return updatedUser
+        return (updatedUser, avatarJPEGData == nil ? true : actuallyChangedAvatar)
+    }
+
+    /// Пытается загрузить аватар через реальные эндпоинты SoundCloud (api-v2 /avatar JSON & multipart + api v1 /me multipart)
+    private func uploadUserAvatar(uid: Int, jpegData: Data) async -> Bool {
+        let dataURI = "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
+
+        // 1. PUT api-v2 /users/{uid}/avatar (JSON image_data)
+        if let jsonBody = try? JSONSerialization.data(withJSONObject: ["image_data": dataURI]),
+           (try? await executeRequest(
+               method: "PUT",
+               path: "/users/\(uid)/avatar",
+               fullURLString: nil,
+               query: [],
+               body: jsonBody,
+               requiresAuth: true,
+               allowClientIDRetry: true
+           )) != nil {
+            return true
+        }
+
+        // 2. PUT api-v2 /users/{uid} с image_data
+        if let jsonBody = try? JSONSerialization.data(withJSONObject: ["image_data": dataURI]),
+           (try? await executeRequest(
+               method: "PUT",
+               path: "/users/\(uid)",
+               fullURLString: nil,
+               query: [],
+               body: jsonBody,
+               requiresAuth: true,
+               allowClientIDRetry: true
+           )) != nil {
+            // Проверим дальше, реально ли изменился avatar_url
+        }
+
+        // 3. Multipart upload на api-v2 /users/{uid}/avatar и api.soundcloud.com/me (user[avatar_data])
+        let attempts: [(String, String, String)] = [
+            ("POST", "\(apiBaseURL)/users/\(uid)/avatar?client_id=\(clientID)", "image_data"),
+            ("PUT", "https://api.soundcloud.com/me?client_id=\(clientID)", "user[avatar_data]")
+        ]
+        let session = ProxyURLSessionManager.shared.session
+        for (method, urlStr, fieldName) in attempts {
+            guard let url = URL(string: urlStr) else { continue }
+            let boundary = "Boundary-\(UUID().uuidString)"
+            var body = Data()
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"avatar.jpg\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+            body.append(jpegData)
+            body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.httpBody = body
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.setValue("OAuth \(oauthToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+            req.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
+            if let (_, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Личные сообщения SoundCloud (встроенный чат Cloud X)

@@ -306,7 +306,15 @@
                 <button id="btn-sc-logout" class="btn-secondary hidden">Выйти из аккаунта</button>
               </div>
               <div id="sc-session-diag" class="field-hint" style="margin-top:10px"></div>
-              <div class="field-hint" style="margin-top:12px">Если SoundCloud недоступен в вашей сети, сначала включите прокси во вкладке «Сеть и прокси».</div>
+              <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+                <label class="field-label" style="margin-top:0">Если окно входа не открывается (блокировка / DNS)</label>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input id="input-manual-oauth" class="text-input" type="password" placeholder="Вставьте oauth_token (2-...)" style="flex:1" />
+                  <button id="btn-sc-manual-token" class="btn-secondary">Войти</button>
+                </div>
+                <div class="field-hint" style="margin-top:8px">Или подключите iPhone к этому ПК по коду в <strong>Cloud X Connect</strong> и нажмите на телефоне <strong>«Передать вход в SoundCloud на ПК»</strong> — вход перенесётся за секунду без браузера.</div>
+              </div>
+              <div class="field-hint" style="margin-top:10px">Если SoundCloud недоступен в вашей сети, также можно включить прокси во вкладке «Сеть и прокси».</div>
             </section>
 
             <section id="settings-profile-edit" class="settings-group hidden" style="margin-top:18px">
@@ -470,8 +478,8 @@
             <section class="settings-group">
               <h3>Сведения о сборке</h3>
               <div class="about-meta-list">
-                <div class="about-meta-row"><span>Версия</span><strong>2.0.8</strong></div>
-                <div class="about-meta-row"><span>Номер билда</span><strong>#43</strong></div>
+                <div class="about-meta-row"><span>Версия</span><strong>2.0.9</strong></div>
+                <div class="about-meta-row"><span>Номер билда</span><strong>#44</strong></div>
                 <div class="about-meta-row"><span>Дата выпуска</span><strong>27 декабря 2026</strong></div>
               </div>
             </section>

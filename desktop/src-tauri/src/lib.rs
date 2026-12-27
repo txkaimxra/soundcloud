@@ -98,6 +98,34 @@ async fn open_soundcloud_login(
 }
 
 #[tauri::command]
+async fn sc_set_oauth_token(
+    token: String,
+    state: State<'_, Arc<SoundCloudState>>,
+    connect_state: State<'_, Arc<RemoteConnectState>>,
+) -> Result<AppConfig, String> {
+    let mut cleaned = token.trim().trim_matches('"').trim_matches('\'').to_string();
+    for prefix in ["OAuth ", "oauth ", "Bearer ", "bearer "] {
+        if cleaned.starts_with(prefix) {
+            cleaned = cleaned[prefix.len()..].trim().to_string();
+        }
+    }
+    if cleaned.len() < 8 {
+        return Err("Слишком короткий oauth_token".to_string());
+    }
+    let mut cfg = state.config.read().await.clone();
+    cfg.oauth_token = cleaned;
+    cfg.save()?;
+    state.rebuild_client(&cfg).await?;
+    connect_state.set_user_id(None).await;
+    connect_state
+        .refresh_credentials(&cfg.oauth_token, &cfg.connect_code)
+        .await;
+    *state.config.write().await = cfg.clone();
+    *state.current_user_id.write().await = None;
+    Ok(cfg)
+}
+
+#[tauri::command]
 async fn sc_logout(
     app: AppHandle,
     state: State<'_, Arc<SoundCloudState>>,
@@ -675,6 +703,7 @@ pub fn run() {
             get_config,
             save_config,
             open_soundcloud_login,
+            sc_set_oauth_token,
             sc_logout,
             get_proxy_port,
             check_ping,

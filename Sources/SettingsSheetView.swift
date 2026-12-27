@@ -1,6 +1,7 @@
 import PhotosUI
 import SwiftUI
 import UIKit
+import WebKit
 
 // MARK: - Варианты иконки приложения Cloud X
 
@@ -522,6 +523,7 @@ private struct ProfileEditSettingsSubView: View {
     @State private var isSaving: Bool = false
     @State private var statusMessage: String? = nil
     @State private var statusIsError: Bool = false
+    @State private var showWebProfileSheet: Bool = false
 
     var body: some View {
         Form {
@@ -623,6 +625,16 @@ private struct ProfileEditSettingsSubView: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(statusIsError ? Color.red : Color.green)
                 }
+
+                Button {
+                    showWebProfileSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "safari")
+                        Text("Загрузить аватар через сайт SoundCloud")
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                }
             }
             .listRowBackground(theme.cardBackground(in: systemScheme))
         }
@@ -630,6 +642,23 @@ private struct ProfileEditSettingsSubView: View {
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
         .navigationTitle("Аккаунт")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showWebProfileSheet, onDismiss: {
+            Task {
+                ArtworkMemoryCache.shared.clear()
+                if let fresh = try? await api.fetchCurrentUser() {
+                    username = fresh.username
+                    fullName = fresh.fullName ?? ""
+                    bio = fresh.description ?? ""
+                    city = fresh.city ?? ""
+                    pickedAvatarImage = nil
+                    pickedAvatarJPEGData = nil
+                }
+            }
+        }) {
+            SoundCloudWebProfileSheet(profileURLString: api.currentUser?.permalinkURL ?? "https://soundcloud.com/you/profile")
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
         .onAppear {
             if let user = api.currentUser {
                 username = user.username
@@ -656,21 +685,29 @@ private struct ProfileEditSettingsSubView: View {
         isSaving = true
         statusMessage = nil
         do {
-            let updated = try await api.updateProfile(
+            let hadAvatar = (pickedAvatarJPEGData != nil)
+            let result = try await api.updateProfile(
                 username: username,
                 fullName: fullName,
                 description: bio,
                 city: city,
                 avatarJPEGData: pickedAvatarJPEGData
             )
+            let updated = result.user
             username = updated.username
             fullName = updated.fullName ?? ""
             bio = updated.description ?? ""
             city = updated.city ?? ""
             pickedAvatarJPEGData = nil
-            statusMessage = "Профиль обновлён на SoundCloud."
-            statusIsError = false
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if hadAvatar && !result.avatarUpdated {
+                statusMessage = "Ник и данные сохранены, но SoundCloud отклонил загрузку фото через API. Нажмите «Загрузить аватар через сайт SoundCloud» ниже."
+                statusIsError = true
+            } else {
+                pickedAvatarImage = nil
+                statusMessage = "Профиль обновлён на SoundCloud."
+                statusIsError = false
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
         } catch {
             statusMessage = "Ошибка сохранения: \(error.localizedDescription)"
             statusIsError = true
@@ -689,6 +726,43 @@ private struct ProfileEditSettingsSubView: View {
             image.draw(in: CGRect(origin: .zero, size: target))
         }
     }
+}
+
+private struct SoundCloudWebProfileSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let profileURLString: String
+
+    var body: some View {
+        NavigationStack {
+            SoundCloudProfileWebView(urlString: profileURLString)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("Профиль SoundCloud")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Готово") { dismiss() }
+                            .fontWeight(.semibold)
+                    }
+                }
+        }
+    }
+}
+
+private struct SoundCloudProfileWebView: UIViewRepresentable {
+    let urlString: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = WKWebsiteDataStore.default()
+        cfg.defaultWebpagePreferences.preferredContentMode = .desktop
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        if let url = URL(string: urlString) {
+            wv.load(URLRequest(url: url))
+        }
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
 // MARK: - Подэкран 2: Сеть и Прокси
@@ -1321,7 +1395,7 @@ private struct AboutSettingsSubView: View {
 
 private extension Bundle {
     var cloudXVersionString: String {
-        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.8"
+        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.9"
     }
 
     var cloudXBuildString: String {

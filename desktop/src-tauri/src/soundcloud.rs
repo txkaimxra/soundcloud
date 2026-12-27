@@ -338,6 +338,13 @@ impl SoundCloudState {
         avatar_data_uri: Option<String>,
     ) -> Result<Value, String> {
         let uid = self.resolve_uid().await?;
+        let prev_ava = self
+            .get_me()
+            .await
+            .ok()
+            .and_then(|v| v.get("avatar_url").and_then(|a| a.as_str()).map(|s| s.to_string()))
+            .unwrap_or_default();
+
         let mut payload = serde_json::Map::new();
         payload.insert("username".to_string(), Value::String(username.trim().to_string()));
         if let Some(fnm) = full_name {
@@ -351,15 +358,42 @@ impl SoundCloudState {
         if let Some(ct) = city {
             payload.insert("city".to_string(), Value::String(ct.trim().to_string()));
         }
-        if let Some(ava) = avatar_data_uri {
-            if !ava.trim().is_empty() {
-                payload.insert("avatar_image_data".to_string(), Value::String(ava));
-            }
-        }
         let body = Value::Object(payload);
-        let updated = self
+        let mut updated = self
             .api_json_mutate(reqwest::Method::PUT, &format!("/users/{}", uid), &body)
             .await?;
+
+        let mut avatar_updated = true;
+        if let Some(ava) = avatar_data_uri {
+            if !ava.trim().is_empty() {
+                let ava_body = serde_json::json!({ "image_data": ava });
+                let ok1 = self
+                    .api_json_mutate(reqwest::Method::PUT, &format!("/users/{}/avatar", uid), &ava_body)
+                    .await
+                    .is_ok();
+                if !ok1 {
+                    let _ = self
+                        .api_json_mutate(reqwest::Method::PUT, &format!("/users/{}", uid), &ava_body)
+                        .await;
+                }
+                if let Ok(fresh) = self.get_me().await {
+                    let new_ava = fresh
+                        .get("avatar_url")
+                        .and_then(|a| a.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    avatar_updated = !new_ava.is_empty()
+                        && !new_ava.to_lowercase().contains("default_avatar")
+                        && (new_ava != prev_ava || ok1);
+                    updated = fresh;
+                } else {
+                    avatar_updated = ok1;
+                }
+            }
+        }
+        if let Some(obj) = updated.as_object_mut() {
+            obj.insert("_avatar_updated".to_string(), Value::Bool(avatar_updated));
+        }
         Ok(updated)
     }
 

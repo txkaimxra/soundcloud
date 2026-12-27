@@ -96,6 +96,24 @@ struct ConnectDevicesSheetView: View {
                     Text(dev.connectionTypeLabel)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.green)
+
+                    if api.isAuthenticated {
+                        Button {
+                            if connect.sendAuthHandoffToActivePC() {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                player.showToast("Аккаунт передан на ПК", icon: "person.badge.key.fill")
+                            }
+                        } label: {
+                            Label("Передать вход в SoundCloud на ПК", systemImage: "key.radiowaves.forward.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(theme.accentColor))
+                        }
+                        .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.94))
+                        .padding(.top, 4)
+                    }
                 } else {
                     Text(api.isAuthenticated ? "Автопоиск вашего ПК по аккаунту и Wi-Fi активен" : "Войдите в аккаунт или введите код с ПК")
                         .font(.system(size: 12))

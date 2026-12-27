@@ -1119,6 +1119,15 @@ final class RemoteConnectManager: ObservableObject {
         dispatchCommandDict(payload)
     }
 
+    /// Передаёт текущий oauth_token SoundCloud на подключённый ПК Windows (удобный вход в 1 тап, если на ПК заблокирован вход через браузер)
+    @discardableResult
+    func sendAuthHandoffToActivePC() -> Bool {
+        let tok = SoundCloudAPI.shared.oauthToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isControllingRemote, !tok.isEmpty else { return false }
+        sendAction("auth_handoff", stringValue: tok)
+        return true
+    }
+
     func sendPlayTracks(
         _ track: SCTrack,
         queue: [SCTrack],

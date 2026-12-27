@@ -2888,6 +2888,7 @@ function setupProfileEditorUI() {
       statusEl.textContent = "Сохраняем…";
     }
     try {
+      const hadAvatar = !!pendingProfileAvatarDataUri;
       const updated = await invoke("sc_update_profile", {
         username,
         fullName,
@@ -2895,19 +2896,28 @@ function setupProfileEditorUI() {
         city,
         avatarDataUri: pendingProfileAvatarDataUri,
       });
+      const avatarOk = updated?._avatar_updated !== false;
       state.me = updated || (await invoke("sc_get_me"));
       pendingProfileAvatarDataUri = null;
       const sideName = document.getElementById("sidebar-username");
       if (sideName && state.me?.username) sideName.textContent = state.me.username;
       const sideAva = document.getElementById("sidebar-avatar");
-      if (sideAva && state.me?.avatar_url) {
+      if (sideAva && state.me?.avatar_url && !String(state.me.avatar_url).toLowerCase().includes("default_avatar")) {
         sideAva.innerHTML = `<img src="${esc(artworkUrl(state.me.avatar_url))}" style="width:100%;height:100%;object-fit:cover;border-radius:50%" />`;
       }
-      if (statusEl) {
-        statusEl.style.color = "#34c759";
-        statusEl.textContent = "Профиль обновлён на SoundCloud.";
+      if (hadAvatar && !avatarOk) {
+        if (statusEl) {
+          statusEl.style.color = "#ff9f0a";
+          statusEl.textContent = "Ник сохранён, но SoundCloud не принял загрузку фото через API — смените аватар через сайт soundcloud.com.";
+        }
+        showToast("Ник обновлён; фото нужно загрузить через сайт SoundCloud");
+      } else {
+        if (statusEl) {
+          statusEl.style.color = "#34c759";
+          statusEl.textContent = "Профиль обновлён на SoundCloud.";
+        }
+        showToast("Профиль SoundCloud обновлён");
       }
-      showToast("Профиль SoundCloud обновлён");
     } catch (e) {
       if (statusEl) {
         statusEl.style.color = "#ff453a";
@@ -3833,6 +3843,25 @@ async function init() {
   document.getElementById("btn-sc-web-login")?.addEventListener("click", () => {
     invoke("open_soundcloud_login").catch((e) => showToast(String(e)));
   });
+  document.getElementById("btn-sc-manual-token")?.addEventListener("click", async () => {
+    const inp = document.getElementById("input-manual-oauth");
+    const raw = (inp?.value || "").trim();
+    if (!raw) {
+      showToast("Вставьте oauth_token");
+      return;
+    }
+    try {
+      state.config = await invoke("sc_set_oauth_token", { token: raw });
+      if (inp) inp.value = "";
+      document.getElementById("modal-settings")?.classList.remove("open");
+      showToast("Вход по токену выполнен");
+      refreshConnectSubsystem();
+      await bootstrapData();
+      navigate({ type: "home" });
+    } catch (e) {
+      showToast(`Ошибка: ${String(e)}`);
+    }
+  });
   document.getElementById("btn-sc-verify")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-sc-verify");
     const diagEl = document.getElementById("sc-session-diag");
@@ -4235,6 +4264,19 @@ async function handleIncomingRemoteCmd(cmd) {
   }
 
   const act = cmd.action;
+  if (act === "auth_handoff" && cmd.str_value) {
+    try {
+      state.config = await invoke("sc_set_oauth_token", { token: String(cmd.str_value) });
+      document.getElementById("modal-settings")?.classList.remove("open");
+      showToast("Вход в SoundCloud получен с iPhone!");
+      refreshConnectSubsystem();
+      await bootstrapData();
+      broadcastConnectState(true);
+    } catch (e) {
+      showToast(`Ошибка передачи входа: ${String(e)}`);
+    }
+    return;
+  }
   if (act === "ping") {
     broadcastConnectState(true);
     setTimeout(() => broadcastConnectState(true), 280);
