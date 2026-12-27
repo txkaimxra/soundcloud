@@ -3273,12 +3273,15 @@ async function renderChatPage(main) {
   }
 
   main.innerHTML = `
-    <div class="page-head" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-      <div style="display:flex;align-items:baseline;gap:12px">
-        <h1>Сообщения</h1>
-        <span id="chat-status-badge" style="font-size:12.5px;font-weight:600"></span>
+    <div class="chat-page-head">
+      <div class="chat-page-title-row">
+        <h1 class="page-title" style="margin:0">Сообщения</h1>
+        <span id="chat-status-badge" class="chat-status-pill"></span>
       </div>
-      <button id="chat-refresh-btn" class="btn-secondary">Переподключить</button>
+      <button id="chat-refresh-btn" class="chat-reconnect-btn" title="Переподключить чат">
+        <svg viewBox="0 0 16 16" width="13" height="13"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.8v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Переподключить</span>
+      </button>
     </div>
     <div class="chat-shell">
       <div class="chat-sidebar">
@@ -3309,12 +3312,15 @@ async function renderChatPage(main) {
       paintChatConvList();
       return;
     }
+    const reqQuery = chatRuntime.searchQuery;
     searchDebounce = setTimeout(async () => {
       try {
-        const res = await invoke("sc_search", { query: chatRuntime.searchQuery });
+        const res = await invoke("sc_search", { query: reqQuery });
+        if (chatRuntime.searchQuery !== reqQuery) return;
         const found = Array.isArray(res?.users) ? res.users : (Array.isArray(res?.artists) ? res.artists : []);
         chatRuntime.searchUsers = found.slice(0, 12);
       } catch {
+        if (chatRuntime.searchQuery !== reqQuery) return;
         chatRuntime.searchUsers = [];
       }
       paintChatConvList();
@@ -3336,7 +3342,7 @@ function paintChatConvList() {
   const items = [];
 
   // Поиск пользователей SoundCloud
-  if (chatRuntime.searchUsers.length) {
+  if (chatRuntime.searchQuery.length >= 2 && chatRuntime.searchUsers.length) {
     items.push(`<div class="side-section-label" style="padding:4px 8px">Найдено на SoundCloud</div>`);
     for (const u of chatRuntime.searchUsers) {
       const active = Number(chatRuntime.activePeer?.id) === Number(u.id) ? " active" : "";
@@ -3418,6 +3424,12 @@ function paintChatConvList() {
         if (c) peer = { id: c.peer_id, username: c.peer_username || c.peer_name, full_name: c.peer_name, avatar_url: c.peer_avatar };
       }
       if (!peer) return;
+      if (src === "search") {
+        chatRuntime.searchQuery = "";
+        chatRuntime.searchUsers = [];
+        const inp = document.getElementById("chat-user-search");
+        if (inp) inp.value = "";
+      }
       chatRuntime.activePeer = peer;
       chatRuntime.replyTo = null;
       chatSubscribeTopics([`cloudx/dm/v1/room/${chatRoomId(state.me.id, peer.id)}/history`]);

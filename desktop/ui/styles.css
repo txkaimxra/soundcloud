@@ -2492,11 +2492,51 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb {
 }
 
 /* Built-in SoundCloud Chat (Cross-Platform iOS <-> PC) */
+.chat-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.chat-page-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.chat-status-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.chat-reconnect-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.chat-reconnect-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
+}
 .chat-shell {
   display: grid;
   grid-template-columns: 290px 1fr;
   gap: 16px;
-  height: calc(100vh - 180px);
+  height: calc(100vh - 196px);
   min-height: 440px;
 }
 .chat-sidebar {
