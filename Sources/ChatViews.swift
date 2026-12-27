@@ -324,6 +324,12 @@ struct ChatThreadView: View {
                                         chat.toggleReaction(emoji, messageID: msg.id, peerID: peer.id)
                                     }
                                 },
+                                onDelete: isMine ? {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        chat.deleteMessage(messageID: msg.id, peerID: peer.id)
+                                    }
+                                } : nil,
                                 onForwardTrack: { track in
                                     forwardTrack = track
                                 }
@@ -404,6 +410,11 @@ struct ChatThreadView: View {
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .fill(theme.cardBackground(in: systemScheme))
                     )
+                    .onChange(of: draftText) { _, newValue in
+                        if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSelfChat {
+                            chat.sendTyping(toPeerID: peer.id)
+                        }
+                    }
 
                 Button {
                     let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -429,13 +440,51 @@ struct ChatThreadView: View {
             .background(theme.backgroundColor(in: systemScheme))
         }
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationTitle(isSelfChat ? "Избранное" : peer.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !isSelfChat {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink(value: AppNavigationRoute.artist(peer)) {
-                        ArtistAvatarView(url: peer.highResAvatarURL, name: peer.displayName, size: 30)
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(isSelfChat ? "Избранное" : peer.displayName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                    if !isSelfChat && chat.isPeerTyping(peer.id) {
+                        Text("печатает…")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.accentColor)
+                            .transition(.opacity)
+                    } else if isSelfChat {
+                        Text("Заметки • iPhone ↔ ПК")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 8) {
+                    if !isSelfChat {
+                        NavigationLink(value: AppNavigationRoute.artist(peer)) {
+                            ArtistAvatarView(url: peer.highResAvatarURL, name: peer.displayName, size: 28)
+                        }
+                    }
+                    Menu {
+                        if !messages.isEmpty {
+                            Button(role: .destructive) {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    chat.clearConversation(peerID: peer.id)
+                                }
+                            } label: {
+                                Label("Очистить переписку", systemImage: "trash")
+                            }
+                        }
+                        Button {
+                            chat.reconnectNow()
+                        } label: {
+                            Label("Переподключить чат", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 17))
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -604,6 +653,7 @@ private struct ChatMessageBubble: View {
     let isMine: Bool
     let onReply: () -> Void
     let onToggleReaction: (String) -> Void
+    let onDelete: (() -> Void)?
     let onForwardTrack: (SCTrack) -> Void
 
     private let reactionPalette = ["🔥", "❤️", "👍", "😭", "💀"]
@@ -722,6 +772,15 @@ private struct ChatMessageBubble: View {
                 } label: {
                     Label("Реакция", systemImage: "face.smiling")
                 }
+
+                if let onDelete {
+                    Divider()
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("Удалить", systemImage: "trash")
+                    }
+                }
             }
 
             if !isMine { Spacer(minLength: 40) }
@@ -807,6 +866,20 @@ private struct ChatTrackCardView: View {
             Spacer(minLength: 2)
 
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task {
+                    let resolved = await resolvePlayableTrack()
+                    player.insertNextInQueue(resolved)
+                }
+            } label: {
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+
+            Button {
                 let willLike = !isLiked
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task {
@@ -821,7 +894,7 @@ private struct ChatTrackCardView: View {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(isLiked ? theme.accentColor : .secondary)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
         }
@@ -856,11 +929,16 @@ private struct ChatTrackCardView: View {
     }
 
     private func resolvePlayableTrack() async -> SCTrack {
-        if let fullTrack { return fullTrack }
+        if let fullTrack, (fullTrack.user?.id ?? 0) > 0 { return fullTrack }
         if let url = chatTrack.permalinkURL, !url.isEmpty,
-           let resolved = await api.resolveChatTrack(urlString: url) {
+           let resolved = await api.resolveChatTrack(urlString: url),
+           (resolved.user?.id ?? 0) > 0 {
             fullTrack = resolved
             return resolved
+        }
+        if let byID = await api.fetchTrackByID(chatTrack.id) {
+            fullTrack = byID
+            return byID
         }
         return chatTrack.toSCTrack()
     }

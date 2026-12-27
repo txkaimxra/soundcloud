@@ -1841,6 +1841,25 @@ final class SoundCloudAPI: ObservableObject {
         }
     }
 
+    func fetchTrackByID(_ trackID: Int) async -> SCTrack? {
+        guard trackID > 0 else { return nil }
+        let cacheKey = "id:\(trackID)"
+        if let cached = resolvedChatTracks[cacheKey] {
+            return cached
+        }
+        do {
+            let track: SCTrack = try await requestJSON(
+                method: "GET",
+                path: "/tracks/\(trackID)",
+                requiresAuth: false
+            )
+            resolvedChatTracks[cacheKey] = track
+            return track
+        } catch {
+            return nil
+        }
+    }
+
     private func requestEmpty(
         method: String,
         path: String,

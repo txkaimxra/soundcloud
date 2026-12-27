@@ -9,6 +9,8 @@ struct CloudXChatTrack: Codable, Hashable {
     let id: Int
     let title: String
     let artist: String
+    let artistID: Int?
+    let artistAvatar: String?
     let artworkURL: String?
     let duration: Int?
     let permalinkURL: String?
@@ -17,6 +19,8 @@ struct CloudXChatTrack: Codable, Hashable {
         case id
         case title
         case artist
+        case artistID = "artist_id"
+        case artistAvatar = "artist_avatar"
         case artworkURL = "artwork_url"
         case duration
         case permalinkURL = "permalink_url"
@@ -26,6 +30,8 @@ struct CloudXChatTrack: Codable, Hashable {
         self.id = track.id
         self.title = track.displayTitle
         self.artist = track.artistName
+        self.artistID = track.user?.id
+        self.artistAvatar = track.user?.avatarURL
         self.artworkURL = track.artworkURL ?? track.user?.avatarURL
         self.duration = track.fullDuration ?? track.duration
         self.permalinkURL = track.permalinkURL
@@ -50,7 +56,11 @@ struct CloudXChatTrack: Codable, Hashable {
             streamable: true,
             policy: "ALLOW",
             trackAuthorization: nil,
-            user: SCUser(id: 0, username: artist),
+            user: SCUser(
+                id: artistID ?? 0,
+                username: artist,
+                avatarURL: artistAvatar
+            ),
             media: nil
         )
     }
@@ -147,11 +157,15 @@ final class CloudXChatManager: ObservableObject {
     @Published private(set) var messagesByRoom: [String: [CloudXChatMessage]] = [:]
     @Published private(set) var isConnected: Bool = false
     @Published private(set) var unreadPeerIDs: Set<Int> = []
+    @Published private(set) var typingPeers: [Int: Date] = [:]
 
     private var lastReadAtByPeer: [Int: String] = [:]
     private var activeUserID: Int? = nil
     private var subscribedTopics: Set<String> = []
     private var activeOpenPeerID: Int? = nil
+    private var pendingPublishes: [(topic: String, data: Data, retain: Bool)] = []
+    private var lastTypingSentAt: [Int: Date] = [:]
+    private var typingClearTasks: [Int: Task<Void, Never>] = [:]
 
     private let brokers: [String] = [
         "wss://broker.emqx.io:8084/mqtt",
@@ -221,9 +235,48 @@ final class CloudXChatManager: ObservableObject {
         activeOpenPeerID = peerID
         guard let myID = activeUserID ?? SoundCloudAPI.shared.currentUser?.id else { return }
         let room = Self.roomID(between: myID, and: peerID)
-        let topic = "cloudx/dm/v1/room/\(room)/history"
-        subscribeIfNeeded(topic)
+        subscribeTopics([
+            "cloudx/dm/v1/room/\(room)/history",
+            "cloudx/dm/v1/room/\(room)/typing"
+        ])
         markRead(peerID: peerID)
+    }
+
+    func isPeerTyping(_ peerID: Int) -> Bool {
+        guard let ts = typingPeers[peerID] else { return false }
+        return Date().timeIntervalSince(ts) < 5.0
+    }
+
+    func sendTyping(toPeerID peerID: Int) {
+        guard let myID = activeUserID ?? SoundCloudAPI.shared.currentUser?.id, peerID != myID else { return }
+        let now = Date()
+        if let last = lastTypingSentAt[peerID], now.timeIntervalSince(last) < 2.2 { return }
+        lastTypingSentAt[peerID] = now
+        let room = Self.roomID(between: myID, and: peerID)
+        let payload: [String: Any] = ["user_id": myID, "ts": Int(now.timeIntervalSince1970 * 1000)]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        publishRaw(topic: "cloudx/dm/v1/room/\(room)/typing", data: data, retain: false)
+    }
+
+    func deleteMessage(messageID: String, peerID: Int) {
+        guard let myID = activeUserID ?? SoundCloudAPI.shared.currentUser?.id else { return }
+        let room = Self.roomID(between: myID, and: peerID)
+        guard var list = messagesByRoom[room] else { return }
+        list.removeAll { $0.id == messageID }
+        messagesByRoom[room] = list
+        saveLocalCache()
+        publishRoomHistory(roomID: room, messages: list)
+    }
+
+    func clearConversation(peerID: Int) {
+        guard let myID = activeUserID ?? SoundCloudAPI.shared.currentUser?.id else { return }
+        let room = Self.roomID(between: myID, and: peerID)
+        messagesByRoom[room] = []
+        if let idx = conversations.firstIndex(where: { $0.peerID == peerID }) {
+            conversations[idx].lastText = "История очищена"
+        }
+        saveLocalCache()
+        publishRoomHistory(roomID: room, messages: [])
     }
 
     func closeThread(peerID: Int) {
@@ -377,36 +430,63 @@ final class CloudXChatManager: ObservableObject {
 
         let clientID = "cxchat_ios_\(myID)_\(UUID().uuidString.prefix(6))"
         let connectPkt = MQTTWire.connectPacket(clientID: clientID, keepAliveSec: 25)
+        self.startReceiveLoop(for: task, myID: myID)
         task.send(.data(connectPkt)) { [weak self] err in
             Task { @MainActor in
                 guard let self, self.wsTask === task else { return }
                 if err != nil {
                     self.scheduleReconnect()
-                    return
                 }
-                self.isConnected = true
-                self.subscribeInitialTopics(myID: myID)
-                self.startPingLoop(for: task)
-                self.startReceiveLoop(for: task)
             }
         }
     }
 
     private func subscribeInitialTopics(myID: Int) {
+        let selfRoom = Self.roomID(between: myID, and: myID)
         var topics: [String] = [
-            "cloudx/dm/v1/inbox/\(myID)/+"
+            "cloudx/dm/v1/inbox/\(myID)/+",
+            "cloudx/dm/v1/room/\(selfRoom)/history"
         ]
         // Также подписываемся на комнаты всех известных диалогов + открытого чата
         for conv in conversations.prefix(25) {
             let room = Self.roomID(between: myID, and: conv.peerID)
             topics.append("cloudx/dm/v1/room/\(room)/history")
+            if conv.peerID != myID {
+                topics.append("cloudx/dm/v1/room/\(room)/typing")
+            }
         }
         if let openPeer = activeOpenPeerID {
             let room = Self.roomID(between: myID, and: openPeer)
             topics.append("cloudx/dm/v1/room/\(room)/history")
+            if openPeer != myID {
+                topics.append("cloudx/dm/v1/room/\(room)/typing")
+            }
         }
         let unique = Array(Set(topics))
         subscribeTopics(unique)
+    }
+
+    private func publishRaw(topic: String, data: Data, retain: Bool) {
+        guard let task = wsTask, isConnected else {
+            if retain {
+                pendingPublishes.removeAll { $0.topic == topic }
+                pendingPublishes.append((topic: topic, data: data, retain: retain))
+                if pendingPublishes.count > 20 { pendingPublishes.removeFirst() }
+            }
+            return
+        }
+        let pkt = MQTTWire.publishPacket(topic: topic, payload: data, retain: retain)
+        task.send(.data(pkt)) { _ in }
+    }
+
+    private func flushPendingPublishes() {
+        guard let task = wsTask, isConnected, !pendingPublishes.isEmpty else { return }
+        let items = pendingPublishes
+        pendingPublishes.removeAll()
+        for item in items {
+            let pkt = MQTTWire.publishPacket(topic: item.topic, payload: item.data, retain: item.retain)
+            task.send(.data(pkt)) { _ in }
+        }
     }
 
     private func subscribeIfNeeded(_ topic: String) {
@@ -426,19 +506,15 @@ final class CloudXChatManager: ObservableObject {
     }
 
     private func publishRoomHistory(roomID: String, messages: [CloudXChatMessage]) {
-        guard let task = wsTask, isConnected else { return }
         let payload = CloudXRoomHistoryPayload(roomID: roomID, messages: Array(messages.suffix(60)))
         guard let data = try? JSONEncoder().encode(payload) else { return }
-        let pkt = MQTTWire.publishPacket(topic: "cloudx/dm/v1/room/\(roomID)/history", payload: data, retain: true)
-        task.send(.data(pkt)) { _ in }
+        publishRaw(topic: "cloudx/dm/v1/room/\(roomID)/history", data: data, retain: true)
     }
 
     private func publishInboxSummary(ownerID: Int, summary: CloudXChatConversation) {
-        guard let task = wsTask, isConnected else { return }
         guard let data = try? JSONEncoder().encode(summary) else { return }
         let topic = "cloudx/dm/v1/inbox/\(ownerID)/\(summary.peerID)"
-        let pkt = MQTTWire.publishPacket(topic: topic, payload: data, retain: true)
-        task.send(.data(pkt)) { _ in }
+        publishRaw(topic: topic, data: data, retain: true)
     }
 
     private func startPingLoop(for task: URLSessionWebSocketTask) {
@@ -456,7 +532,7 @@ final class CloudXChatManager: ObservableObject {
         }
     }
 
-    private func startReceiveLoop(for task: URLSessionWebSocketTask) {
+    private func startReceiveLoop(for task: URLSessionWebSocketTask, myID: Int) {
         receiveTask?.cancel()
         receiveTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -471,6 +547,12 @@ final class CloudXChatManager: ObservableObject {
                     }
                     self.mqttBuffer.append(contentsOf: rawData)
                     let drained = MQTTWire.drainPackets(from: &self.mqttBuffer)
+                    if drained.isConnAck {
+                        self.isConnected = true
+                        self.subscribeInitialTopics(myID: myID)
+                        self.flushPendingPublishes()
+                        self.startPingLoop(for: task)
+                    }
                     for pub in drained.publishes {
                         self.handleIncomingPublish(topic: pub.topic, payload: pub.payload)
                     }
@@ -521,9 +603,42 @@ final class CloudXChatManager: ObservableObject {
             return
         }
 
+        if topic.hasPrefix("cloudx/dm/v1/room/"), topic.hasSuffix("/typing") {
+            if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+               let uid = obj["user_id"] as? Int, uid != myID {
+                typingPeers[uid] = Date()
+                typingClearTasks[uid]?.cancel()
+                typingClearTasks[uid] = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 4_800_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    if let ts = self.typingPeers[uid], Date().timeIntervalSince(ts) >= 4.5 {
+                        self.typingPeers.removeValue(forKey: uid)
+                    }
+                }
+            }
+            return
+        }
+
         if topic.hasPrefix("cloudx/dm/v1/room/"), topic.hasSuffix("/history") {
             if let hist = try? JSONDecoder().decode(CloudXRoomHistoryPayload.self, from: payload) {
                 mergeRoomMessages(roomID: hist.roomID, incoming: hist.messages)
+                // Если обновилась комната «Избранное (Заметки)», синхронизируем её превью
+                let selfRoom = Self.roomID(between: myID, and: myID)
+                if hist.roomID == selfRoom, let last = messagesByRoom[selfRoom]?.last,
+                   let me = SoundCloudAPI.shared.currentUser {
+                    let preview = last.track != nil
+                        ? (last.text.isEmpty ? "♪ \(last.track!.title) — \(last.track!.artist)" : "♪ \(last.track!.title): \(last.text)")
+                        : last.text
+                    upsertConversation(CloudXChatConversation(
+                        peerID: myID,
+                        peerName: me.displayName,
+                        peerUsername: me.username,
+                        peerAvatar: me.avatarURL,
+                        lastText: preview,
+                        lastAt: last.sentAt,
+                        senderID: last.senderID
+                    ))
+                }
                 saveLocalCache()
             }
         }
@@ -541,15 +656,25 @@ final class CloudXChatManager: ObservableObject {
     }
 
     private func mergeRoomMessages(roomID: String, incoming: [CloudXChatMessage]) {
+        // Если история пришла пустой или короче после удаления, синхронизируем удаление
+        if incoming.isEmpty {
+            messagesByRoom[roomID] = []
+            return
+        }
+        let existing = messagesByRoom[roomID] ?? []
+        let incomingIDs = Set(incoming.map(\.id))
+        let newestIncomingAt = incoming.map(\.sentAt).max() ?? ""
         var byID: [String: CloudXChatMessage] = [:]
-        for m in messagesByRoom[roomID] ?? [] {
-            byID[m.id] = m
+        for m in existing {
+            // Сохраняем только сообщения, которые либо есть в облаке, либо новее облачного снапшота
+            if incomingIDs.contains(m.id) || m.sentAt > newestIncomingAt {
+                byID[m.id] = m
+            }
         }
         for m in incoming {
-            if var existing = byID[m.id] {
-                // Объединяем реакции поновее из облака
-                existing.reactions = m.reactions ?? existing.reactions
-                byID[m.id] = existing
+            if var prev = byID[m.id] {
+                prev.reactions = m.reactions
+                byID[m.id] = prev
             } else {
                 byID[m.id] = m
             }
