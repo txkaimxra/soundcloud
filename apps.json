@@ -16,12 +16,19 @@
       "iconURL": "https://raw.githubusercontent.com/txkaimxra/soundcloud/main/Resources/AlternateIcons/AppIconMinimal%403x.png",
       "tintColor": "007AFF",
       "category": "entertainment",
-      "version": "2.0.9",
-      "versionDate": "2026-12-27T17:41:54Z",
-      "versionDescription": "Cloud X 2.0.9: full-page iOS Chat with dates/timestamps/replies/reactions/track-picker/inline-like, real SoundCloud avatar upload + WebView fallback, PC manual token & 1-click iPhone-to-PC auth handoff",
-      "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.9/CloudX-2.0.9.ipa",
-      "size": 5088538,
+      "version": "2.1.0",
+      "versionDate": "2026-12-27T18:01:19Z",
+      "versionDescription": "fix CloudXChatManager [UInt8] MQTT buffer and trailing comma in tauri.conf.json",
+      "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.1.0/CloudX-2.1.0.ipa",
+      "size": 5135640,
       "versions": [
+        {
+          "version": "2.1.0",
+          "date": "2026-12-27T18:01:19Z",
+          "localizedDescription": "fix CloudXChatManager [UInt8] MQTT buffer and trailing comma in tauri.conf.json",
+          "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.1.0/CloudX-2.1.0.ipa",
+          "size": 5135640
+        },
         {
           "version": "2.0.9",
           "date": "2026-12-27T17:41:54Z",
