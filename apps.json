@@ -16,12 +16,19 @@
       "iconURL": "https://raw.githubusercontent.com/txkaimxra/soundcloud/main/Resources/AlternateIcons/AppIconMinimal%403x.png",
       "tintColor": "007AFF",
       "category": "entertainment",
-      "version": "2.0.7",
-      "versionDate": "2026-12-27T16:37:45Z",
-      "versionDescription": "Cloud X 2.0.7: release AVAudioSession in idle/background to fix Telegram voice/circles conflict, set .longFormAudio policy & cloudx URL scheme for Dynamic Island, optimize FullPlayer GPU compositing",
-      "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.7/CloudX-2.0.7.ipa",
-      "size": 4765553,
+      "version": "2.0.8",
+      "versionDate": "2026-12-27T17:06:58Z",
+      "versionDescription": "Cloud X 2.0.8: add SoundCloud profile editing (avatar/username/bio), split Settings session vs Account editor, add built-in SoundCloud Messages chat with playable track cards and Share-to-Chat",
+      "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.8/CloudX-2.0.8.ipa",
+      "size": 5002251,
       "versions": [
+        {
+          "version": "2.0.8",
+          "date": "2026-12-27T17:06:58Z",
+          "localizedDescription": "Cloud X 2.0.8: add SoundCloud profile editing (avatar/username/bio), split Settings session vs Account editor, add built-in SoundCloud Messages chat with playable track cards and Share-to-Chat",
+          "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.0.8/CloudX-2.0.8.ipa",
+          "size": 5002251
+        },
         {
           "version": "2.0.7",
           "date": "2026-12-27T16:37:45Z",
