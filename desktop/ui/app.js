@@ -3015,7 +3015,7 @@ function connectCloudXChatWS() {
   const uid = chatRuntime.userId;
   if (!uid) return;
 
-  const url = CLOUD_BROKERS[chatRuntime.brokerIdx % CLOUD_BROKERS.length];
+  const url = CONNECT_BROKERS[chatRuntime.brokerIdx % CONNECT_BROKERS.length];
   let ws;
   try {
     ws = new WebSocket(url, "mqtt");
@@ -3034,6 +3034,7 @@ function connectCloudXChatWS() {
 
   ws.onmessage = (ev) => {
     if (chatRuntime.ws !== ws) return;
+    if (!(ev.data instanceof ArrayBuffer)) return;
     const chunk = new Uint8Array(ev.data);
     chatRuntime.rxBuf = concatBytes(chatRuntime.rxBuf, chunk);
     const drained = mqttDrainBuffer(chatRuntime.rxBuf);
@@ -3053,7 +3054,7 @@ function connectCloudXChatWS() {
     }
 
     for (const pub of drained.publishes) {
-      handleIncomingChatPublish(pub.topic, pub.payload);
+      handleIncomingChatPublish(pub.topic, pub.text);
     }
   };
 
@@ -3076,7 +3077,7 @@ function scheduleChatReconnect() {
   if (!chatRuntime.userId) return;
   if (chatRuntime.reconnectTimer) clearTimeout(chatRuntime.reconnectTimer);
   chatRuntime.reconnectTimer = setTimeout(() => {
-    chatRuntime.brokerIdx = (chatRuntime.brokerIdx + 1) % CLOUD_BROKERS.length;
+    chatRuntime.brokerIdx = (chatRuntime.brokerIdx + 1) % CONNECT_BROKERS.length;
     connectCloudXChatWS();
   }, 3200);
 }
@@ -3265,7 +3266,11 @@ async function renderChatPage(main) {
     return;
   }
 
-  startCloudXChat(state.me.id);
+  try {
+    startCloudXChat(state.me.id);
+  } catch (e) {
+    console.error("chat start error:", e);
+  }
 
   main.innerHTML = `
     <div class="page-head" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
@@ -3631,7 +3636,11 @@ async function openShareTrackToChatModal(track) {
     return;
   }
 
-  startCloudXChat(state.me.id);
+  try {
+    startCloudXChat(state.me.id);
+  } catch (e) {
+    console.error("chat start error:", e);
+  }
   modal.classList.add("open");
 
   const seen = new Set();
