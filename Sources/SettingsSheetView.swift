@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -156,13 +157,19 @@ struct SettingsSheetView: View {
                 // Основные категории
                 Section {
                     NavigationLink {
-                        AccountSettingsSubView(onSignedIn: { dismiss() })
+                        if api.isAuthenticated {
+                            ProfileEditSettingsSubView()
+                        } else {
+                            AccountSettingsSubView(onSignedIn: { dismiss() })
+                        }
                     } label: {
                         SettingsCategoryRow(
                             icon: "person.crop.circle.fill",
                             color: .blue,
                             title: "Аккаунт",
-                            subtitle: api.currentUser?.displayName ?? "Не выполнен вход"
+                            subtitle: api.isAuthenticated
+                                ? "Ник, аватарка и профиль"
+                                : "Не выполнен вход"
                         )
                     }
 
@@ -465,7 +472,7 @@ private struct AccountSettingsSubView: View {
         }
         .scrollContentBackground(.hidden)
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationTitle("Аккаунт")
+        .navigationTitle("Вход и сессия")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showWebAuthSheet) {
             SoundCloudAuthSheetView { extractedToken in
@@ -494,6 +501,192 @@ private struct AccountSettingsSubView: View {
                 authStatusIsError = true
             }
             isAuthenticating = false
+        }
+    }
+}
+
+// MARK: - Подэкран 1Б: Редактирование профиля SoundCloud (ник, имя, аватарка, описание)
+
+private struct ProfileEditSettingsSubView: View {
+    @Environment(\.colorScheme) private var systemScheme
+    @ObservedObject private var api = SoundCloudAPI.shared
+    @ObservedObject private var theme = ThemeManager.shared
+
+    @State private var username: String = ""
+    @State private var fullName: String = ""
+    @State private var bio: String = ""
+    @State private var city: String = ""
+    @State private var selectedPhotoItem: PhotosPickerItem? = nil
+    @State private var pickedAvatarImage: UIImage? = nil
+    @State private var pickedAvatarJPEGData: Data? = nil
+    @State private var isSaving: Bool = false
+    @State private var statusMessage: String? = nil
+    @State private var statusIsError: Bool = false
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 16) {
+                    Group {
+                        if let pickedAvatarImage {
+                            Image(uiImage: pickedAvatarImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 68, height: 68)
+                                .clipShape(Circle())
+                        } else if let user = api.currentUser {
+                            ArtistAvatarView(
+                                url: user.highResAvatarURL,
+                                name: user.displayName,
+                                size: 68
+                            )
+                        } else {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.system(size: 56))
+                                .foregroundStyle(theme.accentColor)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(api.currentUser?.displayName ?? "Профиль SoundCloud")
+                            .font(.system(size: 17, weight: .bold))
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            Label("Изменить аватарку", systemImage: "photo.on.rectangle.angled")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(theme.accentColor)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } footer: {
+                Text("Изменения применяются напрямую к вашему профилю SoundCloud и будут видны всем пользователям.")
+            }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
+
+            Section("Основные данные") {
+                HStack {
+                    Text("Ник")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 92, alignment: .leading)
+                    TextField("Username", text: $username)
+                        .autocorrectionDisabled()
+                }
+                HStack {
+                    Text("Имя")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 92, alignment: .leading)
+                    TextField("Отображаемое имя", text: $fullName)
+                }
+                HStack {
+                    Text("Город")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 92, alignment: .leading)
+                    TextField("Город", text: $city)
+                }
+            }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
+
+            Section("О себе") {
+                TextField("Описание профиля…", text: $bio, axis: .vertical)
+                    .lineLimit(3...6)
+            }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
+
+            Section {
+                Button {
+                    Task { await saveProfile() }
+                } label: {
+                    HStack(spacing: 10) {
+                        if isSaving {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                        }
+                        Text(isSaving ? "Сохраняем…" : "Сохранить на SoundCloud")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(theme.accentColor)
+                    )
+                }
+                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.96))
+                .disabled(isSaving || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+
+                if let statusMessage {
+                    Text(statusMessage)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(statusIsError ? Color.red : Color.green)
+                }
+            }
+            .listRowBackground(theme.cardBackground(in: systemScheme))
+        }
+        .scrollContentBackground(.hidden)
+        .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
+        .navigationTitle("Аккаунт")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if let user = api.currentUser {
+                username = user.username
+                fullName = user.fullName ?? ""
+                bio = user.description ?? ""
+                city = user.city ?? ""
+            }
+        }
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                if let rawData = try? await newItem.loadTransferable(type: Data.self),
+                   let uiImg = UIImage(data: rawData) {
+                    let resized = Self.resizeAvatar(uiImg, maxSide: 512)
+                    pickedAvatarImage = resized
+                    pickedAvatarJPEGData = resized.jpegData(compressionQuality: 0.84)
+                }
+            }
+        }
+    }
+
+    private func saveProfile() async {
+        guard !isSaving else { return }
+        isSaving = true
+        statusMessage = nil
+        do {
+            let updated = try await api.updateProfile(
+                username: username,
+                fullName: fullName,
+                description: bio,
+                city: city,
+                avatarJPEGData: pickedAvatarJPEGData
+            )
+            username = updated.username
+            fullName = updated.fullName ?? ""
+            bio = updated.description ?? ""
+            city = updated.city ?? ""
+            pickedAvatarJPEGData = nil
+            statusMessage = "Профиль обновлён на SoundCloud."
+            statusIsError = false
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            statusMessage = "Ошибка сохранения: \(error.localizedDescription)"
+            statusIsError = true
+        }
+        isSaving = false
+    }
+
+    private static func resizeAvatar(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let size = image.size
+        let maxDim = max(size.width, size.height)
+        guard maxDim > maxSide else { return image }
+        let scale = maxSide / maxDim
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
         }
     }
 }
@@ -1128,7 +1321,7 @@ private struct AboutSettingsSubView: View {
 
 private extension Bundle {
     var cloudXVersionString: String {
-        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.7"
+        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.8"
     }
 
     var cloudXBuildString: String {

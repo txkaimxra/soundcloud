@@ -14,6 +14,7 @@ struct HomeView: View {
 
     let onOpenSettings: () -> Void
     var onOpenConnect: (() -> Void)? = nil
+    var onOpenChat: (() -> Void)? = nil
 
     private let heroCardWidth: CGFloat = 258
     private let heroCardHeight: CGFloat = 328
@@ -61,6 +62,27 @@ struct HomeView: View {
                 .foregroundStyle(.primary)
 
             Spacer()
+
+            if let onOpenChat {
+                Button(action: onOpenChat) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .glassEffect(.regular.interactive(), in: Circle())
+
+                        if api.conversations.contains(where: { $0.read == false }) {
+                            Circle()
+                                .fill(theme.accentColor)
+                                .frame(width: 8, height: 8)
+                                .offset(x: 0, y: 1)
+                        }
+                    }
+                }
+                .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel("Сообщения Cloud X")
+            }
 
             if let onOpenConnect {
                 Button(action: onOpenConnect) {

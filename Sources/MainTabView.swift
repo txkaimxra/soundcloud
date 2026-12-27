@@ -69,6 +69,7 @@ struct MainTabView: View {
     @State private var fullPlayerInitialMode: PlayerCenterMode = .artwork
     @State private var isSettingsPresented: Bool = false
     @State private var isConnectPresented: Bool = false
+    @State private var isChatPresented: Bool = false
 
     @State private var homePath = NavigationPath()
     @State private var streamPath = NavigationPath()
@@ -103,7 +104,8 @@ struct MainTabView: View {
                     NavigationStack(path: $homePath) {
                         HomeView(
                             onOpenSettings: { isSettingsPresented = true },
-                            onOpenConnect: { isConnectPresented = true }
+                            onOpenConnect: { isConnectPresented = true },
+                            onOpenChat: { isChatPresented = true }
                         )
                         .withAppRouteDestinations()
                     }
@@ -173,6 +175,11 @@ struct MainTabView: View {
         }
         .sheet(isPresented: $isConnectPresented) {
             ConnectDevicesSheetView()
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
+        .sheet(isPresented: $isChatPresented) {
+            ChatInboxView()
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
         }
@@ -249,6 +256,7 @@ struct TrackRowView: View {
     @State private var shareSheetItem: ShareSheetItem?
     @State private var showAudioSourceSheet: Bool = false
     @State private var showAddToPlaylistSheet: Bool = false
+    @State private var showShareToChatSheet: Bool = false
 
     var body: some View {
         let isCurrent = (player.currentTrack?.id == track.id)
@@ -412,6 +420,11 @@ struct TrackRowView: View {
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
         }
+        .sheet(isPresented: $showShareToChatSheet) {
+            ShareTrackToChatSheetView(track: track)
+                .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                .tint(theme.accentColor)
+        }
     }
 
     @ViewBuilder
@@ -500,6 +513,12 @@ struct TrackRowView: View {
             }
         } label: {
             Label("Репостнуть в поток", systemImage: "arrow.2.squarepath")
+        }
+
+        Button {
+            showShareToChatSheet = true
+        } label: {
+            Label("Отправить в чат", systemImage: "paperplane.fill")
         }
 
         Button {

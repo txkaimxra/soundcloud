@@ -86,6 +86,8 @@ final class SoundCloudAPI: ObservableObject {
     @Published var isLoadingLibrary: Bool = false
     @Published var isLoadingStream: Bool = false
     @Published var lastErrorMessage: String?
+    @Published private(set) var conversations: [SCConversation] = []
+    @Published private(set) var resolvedChatTracks: [String: SCTrack] = [:]
 
     private enum Keys {
         static let tokenKeychain = "sc.oauth.token"
@@ -1570,6 +1572,199 @@ final class SoundCloudAPI: ObservableObject {
             allowClientIDRetry: true
         )
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    // MARK: - Редактирование профиля SoundCloud (ник, имя, описание, аватарка)
+
+    @discardableResult
+    func updateProfile(
+        username: String,
+        fullName: String?,
+        description: String?,
+        city: String?,
+        avatarJPEGData: Data?
+    ) async throws -> SCUser {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let uid: Int
+        if let cur = currentUser?.id {
+            uid = cur
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+
+        var payload: [String: Any] = [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines)
+        ]
+        if let fullName {
+            let trimmed = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+            payload["first_name"] = trimmed
+            payload["full_name"] = trimmed
+        }
+        if let description {
+            payload["description"] = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let city {
+            payload["city"] = city.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let avatarJPEGData {
+            payload["avatar_image_data"] = "data:image/jpeg;base64,\(avatarJPEGData.base64EncodedString())"
+        }
+
+        let bodyData = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await executeRequest(
+            method: "PUT",
+            path: "/users/\(uid)",
+            fullURLString: nil,
+            query: [],
+            body: bodyData,
+            requiresAuth: true,
+            allowClientIDRetry: true
+        )
+
+        let updatedUser: SCUser
+        if let decoded = try? JSONDecoder().decode(SCUser.self, from: data) {
+            updatedUser = decoded
+        } else {
+            updatedUser = try await fetchCurrentUser()
+        }
+
+        self.currentUser = updatedUser
+        if let encoded = try? JSONEncoder().encode(updatedUser) {
+            UserDefaults.standard.set(encoded, forKey: Keys.cachedCurrentUser)
+        }
+        ArtworkMemoryCache.shared.clear()
+        return updatedUser
+    }
+
+    // MARK: - Личные сообщения SoundCloud (встроенный чат Cloud X)
+
+    @discardableResult
+    func fetchConversations(limit: Int = 30) async throws -> [SCConversation] {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let uid: Int
+        if let cur = currentUser?.id {
+            uid = cur
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+
+        let resp: SCConversationsResponse = try await requestJSON(
+            path: "/users/\(uid)/conversations",
+            query: [
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "offset", value: "0"),
+                URLQueryItem(name: "linked_partitioning", value: "1")
+            ],
+            requiresAuth: true
+        )
+        let items = resp.collection ?? []
+        self.conversations = items
+        return items
+    }
+
+    func fetchConversationMessages(peerID: Int, conversationID: String? = nil, limit: Int = 40) async throws -> [SCMessage] {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let uid: Int
+        if let cur = currentUser?.id {
+            uid = cur
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+
+        let primaryPath = "/users/\(uid)/conversations/\(peerID)/messages"
+        do {
+            let resp: SCMessagesResponse = try await requestJSON(
+                path: primaryPath,
+                query: [
+                    URLQueryItem(name: "limit", value: "\(limit)"),
+                    URLQueryItem(name: "offset", value: "0"),
+                    URLQueryItem(name: "linked_partitioning", value: "1")
+                ],
+                requiresAuth: true
+            )
+            return (resp.collection ?? []).reversed()
+        } catch {
+            if let cid = conversationID, !cid.isEmpty, cid != "\(peerID)" {
+                let fallbackResp: SCMessagesResponse = try await requestJSON(
+                    path: "/users/\(uid)/conversations/\(cid)/messages",
+                    query: [
+                        URLQueryItem(name: "limit", value: "\(limit)"),
+                        URLQueryItem(name: "linked_partitioning", value: "1")
+                    ],
+                    requiresAuth: true
+                )
+                return (fallbackResp.collection ?? []).reversed()
+            }
+            throw error
+        }
+    }
+
+    @discardableResult
+    func sendMessage(toPeerID peerID: Int, content: String) async throws -> SCMessage {
+        guard isAuthenticated else { throw SoundCloudAPIError.missingToken }
+        let uid: Int
+        if let cur = currentUser?.id {
+            uid = cur
+        } else {
+            uid = try await fetchCurrentUser().id
+        }
+
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw SoundCloudAPIError.invalidURL }
+
+        let bodyData = try JSONSerialization.data(withJSONObject: ["contents": trimmed])
+        let data = try await executeRequest(
+            method: "POST",
+            path: "/users/\(uid)/conversations/\(peerID)",
+            fullURLString: nil,
+            query: [],
+            body: bodyData,
+            requiresAuth: true,
+            allowClientIDRetry: true
+        )
+
+        if let decoded = try? JSONDecoder().decode(SCMessage.self, from: data), !decoded.content.isEmpty {
+            return decoded
+        }
+        return SCMessage(
+            content: trimmed,
+            sentAt: ISO8601DateFormatter().string(from: Date()),
+            senderID: uid,
+            sender: currentUser
+        )
+    }
+
+    func markConversationRead(peerID: Int) async {
+        guard isAuthenticated, let uid = currentUser?.id else { return }
+        try? await requestEmpty(
+            method: "PUT",
+            path: "/users/\(uid)/conversations/\(peerID)/read",
+            requiresAuth: true
+        )
+    }
+
+    func resolveChatTrack(urlString: String) async -> SCTrack? {
+        if let cached = resolvedChatTracks[urlString] {
+            return cached
+        }
+        do {
+            let entity = try await resolveSoundCloudURL(urlString)
+            switch entity {
+            case .track(let track):
+                resolvedChatTracks[urlString] = track
+                return track
+            case .playlist(let playlist):
+                if let first = playlist.tracks?.first {
+                    resolvedChatTracks[urlString] = first
+                    return first
+                }
+                return nil
+            case .user:
+                return nil
+            }
+        } catch {
+            return nil
+        }
     }
 
     private func requestEmpty(

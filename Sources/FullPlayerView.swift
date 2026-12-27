@@ -39,6 +39,7 @@ struct FullPlayerView: View {
     @State private var showAudioSourceSheet: Bool = false
     @State private var showConnectSheet: Bool = false
     @State private var showAddToPlaylistSheet: Bool = false
+    @State private var showShareToChatSheet: Bool = false
     @State private var shareSheetItem: ShareSheetItem?
 
     init(
@@ -290,6 +291,13 @@ struct FullPlayerView: View {
         .sheet(item: $shareSheetItem) { payload in
             ActivityShareSheet(items: payload.items)
                 .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showShareToChatSheet) {
+            if let track = player.currentTrack {
+                ShareTrackToChatSheetView(track: track)
+                    .preferredColorScheme(theme.themeMode.preferredColorScheme)
+                    .tint(theme.accentColor)
+            }
         }
         .alert("Найти текст вручную", isPresented: $showManualLyricsSearch) {
             TextField("Исполнитель - Название трека", text: $manualLyricsQuery)
@@ -705,6 +713,12 @@ struct FullPlayerView: View {
                         showAddToPlaylistSheet = true
                     } label: {
                         Label("Добавить в плейлист…", systemImage: "text.badge.plus")
+                    }
+
+                    Button {
+                        showShareToChatSheet = true
+                    } label: {
+                        Label("Отправить в чат", systemImage: "paperplane.fill")
                     }
 
                     Button {

@@ -683,3 +683,182 @@ enum TimeFormatter {
         return "\(value)"
     }
 }
+
+// MARK: - Сообщения и диалоги SoundCloud (встроенный чат Cloud X)
+
+struct SCConversationsResponse: Codable {
+    let collection: [SCConversation]?
+    let nextHref: String?
+
+    enum CodingKeys: String, CodingKey {
+        case collection
+        case nextHref = "next_href"
+    }
+}
+
+struct SCMessagesResponse: Codable {
+    let collection: [SCMessage]?
+    let nextHref: String?
+
+    enum CodingKeys: String, CodingKey {
+        case collection
+        case nextHref = "next_href"
+    }
+}
+
+struct SCConversation: Codable, Identifiable, Hashable {
+    let id: String
+    let lastMessageAt: String?
+    let read: Bool?
+    let summary: String?
+    let users: [SCUser]?
+    let messages: [SCMessage]?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case lastMessageAt = "last_message_at"
+        case read
+        case summary
+        case users
+        case messages
+    }
+
+    init(
+        id: String,
+        lastMessageAt: String? = nil,
+        read: Bool? = true,
+        summary: String? = nil,
+        users: [SCUser]? = nil,
+        messages: [SCMessage]? = nil
+    ) {
+        self.id = id
+        self.lastMessageAt = lastMessageAt
+        self.read = read
+        self.summary = summary
+        self.users = users
+        self.messages = messages
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let strID = try? c.decode(String.self, forKey: .id) {
+            self.id = strID
+        } else if let intID = try? c.decode(Int.self, forKey: .id) {
+            self.id = String(intID)
+        } else {
+            self.id = UUID().uuidString
+        }
+        self.lastMessageAt = try? c.decode(String.self, forKey: .lastMessageAt)
+        self.read = try? c.decode(Bool.self, forKey: .read)
+        self.summary = try? c.decode(String.self, forKey: .summary)
+        self.users = try? c.decode([SCUser].self, forKey: .users)
+        self.messages = try? c.decode([SCMessage].self, forKey: .messages)
+    }
+
+    func peerUser(myID: Int?) -> SCUser? {
+        guard let users, !users.isEmpty else { return nil }
+        if let myID, let other = users.first(where: { $0.id != myID }) {
+            return other
+        }
+        return users.first
+    }
+
+    var previewText: String {
+        if let lastMsg = messages?.first?.content, !lastMsg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return lastMsg
+        }
+        if let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return summary
+        }
+        return "Открыть диалог"
+    }
+}
+
+struct SCMessage: Codable, Identifiable, Hashable {
+    let id: String
+    let content: String
+    let sentAt: String?
+    let senderID: Int?
+    let sender: SCUser?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case content
+        case contents
+        case sentAt = "sent_at"
+        case senderID = "sender_id"
+        case senderUrn = "sender_urn"
+        case sender
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        content: String,
+        sentAt: String? = nil,
+        senderID: Int? = nil,
+        sender: SCUser? = nil
+    ) {
+        self.id = id
+        self.content = content
+        self.sentAt = sentAt
+        self.senderID = senderID
+        self.sender = sender
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawContent = (try? c.decode(String.self, forKey: .content))
+            ?? (try? c.decode(String.self, forKey: .contents))
+            ?? ""
+        self.content = rawContent
+        self.sentAt = try? c.decode(String.self, forKey: .sentAt)
+        self.sender = try? c.decode(SCUser.self, forKey: .sender)
+
+        if let sid = try? c.decode(Int.self, forKey: .senderID) {
+            self.senderID = sid
+        } else if let senderObj = self.sender {
+            self.senderID = senderObj.id
+        } else if let urn = try? c.decode(String.self, forKey: .senderUrn),
+                  let lastPart = urn.split(separator: ":").last,
+                  let parsed = Int(lastPart) {
+            self.senderID = parsed
+        } else {
+            self.senderID = nil
+        }
+
+        if let strID = try? c.decode(String.self, forKey: .id) {
+            self.id = strID
+        } else if let intID = try? c.decode(Int.self, forKey: .id) {
+            self.id = String(intID)
+        } else {
+            self.id = "\(self.sentAt ?? "")_\(self.senderID ?? 0)_\(rawContent.prefix(24).hashValue)"
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(content, forKey: .content)
+        try c.encodeIfPresent(sentAt, forKey: .sentAt)
+        try c.encodeIfPresent(senderID, forKey: .senderID)
+        try c.encodeIfPresent(sender, forKey: .sender)
+    }
+
+    var effectiveSenderID: Int? {
+        senderID ?? sender?.id
+    }
+
+    /// Извлекает первую ссылку SoundCloud из текста сообщения для отображения в виде карточки-плеера
+    var extractedSoundCloudURL: URL? {
+        let pattern = #"https?://(?:(?:m|on)\.)?soundcloud\.com/[^\s<>\"\)]+"#
+        guard let range = content.range(of: pattern, options: .regularExpression) else { return nil }
+        let raw = String(content[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:"))
+        return URL(string: raw)
+    }
+
+    var textWithoutSoundCloudURL: String {
+        let pattern = #"https?://(?:(?:m|on)\.)?soundcloud\.com/[^\s<>\"\)]+"#
+        let stripped = content.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
