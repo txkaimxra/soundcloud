@@ -552,16 +552,19 @@ private struct ProfileEditSettingsSubView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(api.currentUser?.displayName ?? "Профиль SoundCloud")
                             .font(.system(size: 17, weight: .bold))
-                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                        Button {
+                            showWebProfileSheet = true
+                        } label: {
                             Label("Изменить аватарку", systemImage: "photo.on.rectangle.angled")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(theme.accentColor)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.vertical, 4)
             } footer: {
-                Text("Изменения применяются напрямую к вашему профилю SoundCloud и будут видны всем пользователям.")
+                Text("Аватарка загружается напрямую через встроенную страницу SoundCloud (после закрытия сразу обновится в Cloud X). Ник, имя, город и описание сохраняются кнопкой ниже.")
             }
             .listRowBackground(theme.cardBackground(in: systemScheme))
 
@@ -1395,7 +1398,7 @@ private struct AboutSettingsSubView: View {
 
 private extension Bundle {
     var cloudXVersionString: String {
-        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.9"
+        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.1.0"
     }
 
     var cloudXBuildString: String {

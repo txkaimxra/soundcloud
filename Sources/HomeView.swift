@@ -11,6 +11,7 @@ struct HomeView: View {
     @ObservedObject private var cache = OfflineCacheManager.shared
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var connect = RemoteConnectManager.shared
+    @ObservedObject private var chat = CloudXChatManager.shared
 
     let onOpenSettings: () -> Void
     var onOpenConnect: (() -> Void)? = nil
@@ -72,7 +73,7 @@ struct HomeView: View {
                             .frame(width: 36, height: 36)
                             .glassEffect(.regular.interactive(), in: Circle())
 
-                        if api.conversations.contains(where: { $0.read == false }) {
+                        if chat.hasUnread {
                             Circle()
                                 .fill(theme.accentColor)
                                 .frame(width: 8, height: 8)

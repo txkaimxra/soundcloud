@@ -1,49 +1,14 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Локальное хранилище реакций на сообщения (мгновенный отклик без стороннего сервера)
-
-@MainActor
-final class ChatReactionsStore: ObservableObject {
-    static let shared = ChatReactionsStore()
-    private let key = "sc.chat.reactions.v1"
-
-    @Published private(set) var reactionsByMessageID: [String: [String]] = [:]
-
-    private init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
-            reactionsByMessageID = decoded
-        }
-    }
-
-    func toggleReaction(_ emoji: String, for messageID: String) {
-        var list = reactionsByMessageID[messageID] ?? []
-        if let idx = list.firstIndex(of: emoji) {
-            list.remove(at: idx)
-        } else {
-            list.append(emoji)
-        }
-        if list.isEmpty {
-            reactionsByMessageID.removeValue(forKey: messageID)
-        } else {
-            reactionsByMessageID[messageID] = list
-        }
-        if let encoded = try? JSONEncoder().encode(reactionsByMessageID) {
-            UserDefaults.standard.set(encoded, forKey: key)
-        }
-    }
-}
-
-// MARK: - Полноценная страница «Сообщения» (пушится в NavigationStack, не модальное окно)
+// MARK: - Полноценная страница «Сообщения» (Cloud X Direct Chat: iPhone ↔ Windows ПК, без капчи)
 
 struct ChatInboxView: View {
     @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var api = SoundCloudAPI.shared
+    @ObservedObject private var chat = CloudXChatManager.shared
     @ObservedObject private var theme = ThemeManager.shared
 
-    @State private var isLoading: Bool = false
-    @State private var errorMessage: String? = nil
     @State private var searchQuery: String = ""
     @State private var searchResults: [SCUser] = []
     @State private var isSearching: Bool = false
@@ -51,16 +16,18 @@ struct ChatInboxView: View {
     private var quickContacts: [SCUser] {
         var seen = Set<Int>()
         var list: [SCUser] = []
-        let myID = api.currentUser?.id
-        for conv in api.conversations {
-            if let peer = conv.peerUser(myID: myID), seen.insert(peer.id).inserted {
-                list.append(peer)
+        if let me = api.currentUser, seen.insert(me.id).inserted {
+            list.append(me)
+        }
+        for conv in chat.conversations {
+            if seen.insert(conv.peerID).inserted {
+                list.append(conv.toPeerUser())
             }
         }
         for artist in api.followedArtists where seen.insert(artist.id).inserted {
             list.append(artist)
         }
-        return Array(list.prefix(14))
+        return Array(list.prefix(15))
     }
 
     var body: some View {
@@ -105,20 +72,32 @@ struct ChatInboxView: View {
                         .listRowBackground(theme.cardBackground(in: systemScheme))
                     }
 
-                    // Быстрая горизонтальная полоса контактов (как в iMessage / Telegram)
+                    // Быстрая горизонтальная полоса контактов (включая «Избранное» для себя)
                     if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !quickContacts.isEmpty {
-                        Section {
+                        Section("Быстрый доступ") {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 14) {
                                     ForEach(quickContacts) { user in
-                                        NavigationLink(value: AppNavigationRoute.chatThread(user, conversationIDFor(peerID: user.id))) {
+                                        let isSelf = (user.id == api.currentUser?.id)
+                                        NavigationLink(value: AppNavigationRoute.chatThread(user, nil)) {
                                             VStack(spacing: 6) {
-                                                ArtistAvatarView(url: user.highResAvatarURL, name: user.displayName, size: 54)
-                                                Text(user.displayName)
+                                                if isSelf {
+                                                    ZStack {
+                                                        Circle()
+                                                            .fill(theme.accentColor.gradient)
+                                                            .frame(width: 54, height: 54)
+                                                        Image(systemName: "bookmark.fill")
+                                                            .font(.system(size: 22, weight: .semibold))
+                                                            .foregroundStyle(.white)
+                                                    }
+                                                } else {
+                                                    ArtistAvatarView(url: user.highResAvatarURL, name: user.displayName, size: 54)
+                                                }
+                                                Text(isSelf ? "Избранное" : user.displayName)
                                                     .font(.system(size: 11.5, weight: .medium))
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)
-                                                    .frame(width: 62)
+                                                    .frame(width: 64)
                                             }
                                         }
                                         .buttonStyle(.plain)
@@ -127,38 +106,20 @@ struct ChatInboxView: View {
                                 .padding(.vertical, 6)
                                 .padding(.horizontal, 2)
                             }
-                        } header: {
-                            Text("Быстрый доступ")
                         }
                         .listRowBackground(theme.cardBackground(in: systemScheme))
                     }
 
-                    if let errorMessage {
-                        Section {
-                            Text(errorMessage)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.red)
-                        }
-                        .listRowBackground(theme.cardBackground(in: systemScheme))
-                    }
-
-                    // Список диалогов
-                    Section("Диалоги") {
-                        if isLoading && api.conversations.isEmpty {
-                            HStack {
-                                Spacer()
-                                ProgressView("Загружаем диалоги…")
-                                    .padding(.vertical, 16)
-                                Spacer()
-                            }
-                        } else if api.conversations.isEmpty {
+                    // Список диалогов Cloud X
+                    Section {
+                        if chat.conversations.isEmpty {
                             VStack(spacing: 8) {
-                                Image(systemName: "bubble.left.and.bubble.right")
+                                Image(systemName: "bubble.left.and.bubble.right.fill")
                                     .font(.system(size: 28))
-                                    .foregroundStyle(theme.accentColor.opacity(0.8))
+                                    .foregroundStyle(theme.accentColor.opacity(0.85))
                                 Text("Пока нет диалогов")
                                     .font(.system(size: 15.5, weight: .semibold))
-                                Text("Выберите контакт выше или введите ник друга в поиске сверху.")
+                                Text("Нажмите на «Избранное» выше (чтобы кидать треки между телефоном и ПК) или найдите друга по нику в поиске сверху.")
                                     .font(.system(size: 13))
                                     .foregroundStyle(.secondary)
                                     .multilineTextAlignment(.center)
@@ -166,47 +127,72 @@ struct ChatInboxView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 18)
                         } else {
-                            ForEach(api.conversations) { conv in
-                                if let peer = conv.peerUser(myID: api.currentUser?.id) {
-                                    NavigationLink(value: AppNavigationRoute.chatThread(peer, conv.id)) {
-                                        HStack(spacing: 13) {
-                                            ZStack(alignment: .topTrailing) {
+                            ForEach(chat.conversations) { conv in
+                                let peer = conv.toPeerUser()
+                                let isSelf = (conv.peerID == api.currentUser?.id)
+                                let isUnread = chat.unreadPeerIDs.contains(conv.peerID)
+                                NavigationLink(value: AppNavigationRoute.chatThread(peer, nil)) {
+                                    HStack(spacing: 13) {
+                                        ZStack(alignment: .topTrailing) {
+                                            if isSelf {
+                                                ZStack {
+                                                    Circle()
+                                                        .fill(theme.accentColor.gradient)
+                                                        .frame(width: 48, height: 48)
+                                                    Image(systemName: "bookmark.fill")
+                                                        .font(.system(size: 19, weight: .semibold))
+                                                        .foregroundStyle(.white)
+                                                }
+                                            } else {
                                                 ArtistAvatarView(
                                                     url: peer.highResAvatarURL,
                                                     name: peer.displayName,
                                                     size: 48
                                                 )
-                                                if conv.read == false {
-                                                    Circle()
-                                                        .fill(theme.accentColor)
-                                                        .frame(width: 11, height: 11)
-                                                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-                                                }
                                             }
-
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                HStack {
-                                                    Text(peer.displayName)
-                                                        .font(.system(size: 16, weight: conv.read == false ? .bold : .semibold))
-                                                        .foregroundStyle(.primary)
-                                                        .lineLimit(1)
-                                                    Spacer()
-                                                    if let ts = ChatDateFormatter.shortRelative(conv.lastMessageAt) {
-                                                        Text(ts)
-                                                            .font(.system(size: 12))
-                                                            .foregroundStyle(.secondary)
-                                                    }
-                                                }
-
-                                                Text(conv.previewText)
-                                                    .font(.system(size: 13.5))
-                                                    .foregroundStyle(conv.read == false ? .primary : .secondary)
-                                                    .lineLimit(2)
+                                            if isUnread {
+                                                Circle()
+                                                    .fill(theme.accentColor)
+                                                    .frame(width: 11, height: 11)
+                                                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
                                             }
                                         }
-                                        .padding(.vertical, 4)
+
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack {
+                                                Text(isSelf ? "Избранное (Заметки)" : peer.displayName)
+                                                    .font(.system(size: 16, weight: isUnread ? .bold : .semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                if let ts = ChatDateFormatter.shortRelative(conv.lastAt) {
+                                                    Text(ts)
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
+
+                                            Text(conv.lastText)
+                                                .font(.system(size: 13.5))
+                                                .foregroundStyle(isUnread ? .primary : .secondary)
+                                                .lineLimit(2)
+                                        }
                                     }
+                                    .padding(.vertical, 4)
                                 }
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Диалоги")
+                            Spacer()
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(chat.isConnected ? Color.green : Color.orange)
+                                    .frame(width: 7, height: 7)
+                                Text(chat.isConnected ? "В сети" : "Подключение…")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .textCase(nil)
                             }
                         }
                     }
@@ -214,7 +200,7 @@ struct ChatInboxView: View {
                 }
                 .scrollContentBackground(.hidden)
                 .refreshable {
-                    await reloadConversations()
+                    chat.reconnectNow()
                 }
             }
         }
@@ -233,26 +219,9 @@ struct ChatInboxView: View {
                 Task { await runSearch() }
             }
         }
-        .task {
-            if api.isAuthenticated {
-                await reloadConversations()
-            }
+        .onAppear {
+            chat.start()
         }
-    }
-
-    private func conversationIDFor(peerID: Int) -> String? {
-        api.conversations.first(where: { $0.peerUser(myID: api.currentUser?.id)?.id == peerID })?.id
-    }
-
-    private func reloadConversations() async {
-        isLoading = true
-        errorMessage = nil
-        do {
-            _ = try await api.fetchConversations()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-        isLoading = false
     }
 
     private func runSearch() async {
@@ -264,57 +233,66 @@ struct ChatInboxView: View {
     }
 }
 
-// MARK: - Полноценный экран чата (даты, время, ответы, реакции, карточки треков с лайком, пикер треков)
+// MARK: - Полноценный экран чата (мгновенная доставка iPhone ↔ ПК, даты, ответы, общие реакции, карточки треков с лайком)
 
 struct ChatThreadView: View {
     @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var api = SoundCloudAPI.shared
+    @ObservedObject private var chat = CloudXChatManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var theme = ThemeManager.shared
-    @ObservedObject private var reactionsStore = ChatReactionsStore.shared
 
     let peer: SCUser
     let conversationID: String?
 
-    @State private var messages: [SCMessage] = []
     @State private var draftText: String = ""
-    @State private var replyToMessage: SCMessage? = nil
-    @State private var isLoading: Bool = false
-    @State private var isSending: Bool = false
-    @State private var errorMessage: String? = nil
+    @State private var replyToMessage: CloudXChatMessage? = nil
     @State private var showTrackPickerSheet: Bool = false
     @State private var forwardTrack: SCTrack? = nil
 
-    private let quickEmojis = ["🔥", "❤️", "👍", "😭", "💀"]
+    private var isSelfChat: Bool {
+        peer.id == api.currentUser?.id
+    }
+
+    private var messages: [CloudXChatMessage] {
+        chat.messages(forPeerID: peer.id)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 10) {
-                        if isLoading && messages.isEmpty {
-                            ProgressView("Загружаем историю…")
-                                .padding(.top, 44)
-                        } else if messages.isEmpty {
+                        if messages.isEmpty {
                             VStack(spacing: 10) {
-                                ArtistAvatarView(url: peer.highResAvatarURL, name: peer.displayName, size: 64)
-                                Text(peer.displayName)
-                                    .font(.system(size: 18, weight: .bold))
-                                Text("Напишите сообщение или прикрепите трек кнопкой с нотой слева.")
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 28)
+                                if isSelfChat {
+                                    ZStack {
+                                        Circle()
+                                            .fill(theme.accentColor.gradient)
+                                            .frame(width: 64, height: 64)
+                                        Image(systemName: "bookmark.fill")
+                                            .font(.system(size: 26, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    Text("Избранное")
+                                        .font(.system(size: 18, weight: .bold))
+                                    Text("Кидайте сюда треки и заметки — они мгновенно появятся на вашем ПК и iPhone.")
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 28)
+                                } else {
+                                    ArtistAvatarView(url: peer.highResAvatarURL, name: peer.displayName, size: 64)
+                                    Text(peer.displayName)
+                                        .font(.system(size: 18, weight: .bold))
+                                    Text("Напишите сообщение или прикрепите трек кнопкой с нотой слева — работает мгновенно между iPhone и ПК.")
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 28)
+                                }
                             }
                             .padding(.top, 44)
-                        }
-
-                        if let errorMessage {
-                            Text(errorMessage)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(.red)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 8)
                         }
 
                         ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
@@ -330,11 +308,10 @@ struct ChatThreadView: View {
                                     .padding(.vertical, 4)
                             }
 
-                            let isMine = (msg.effectiveSenderID == api.currentUser?.id)
+                            let isMine = (msg.senderID == api.currentUser?.id)
                             ChatMessageBubble(
                                 message: msg,
                                 isMine: isMine,
-                                reactions: reactionsStore.reactionsByMessageID[msg.id] ?? [],
                                 onReply: {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
@@ -344,7 +321,7 @@ struct ChatThreadView: View {
                                 onToggleReaction: { emoji in
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                                        reactionsStore.toggleReaction(emoji, for: msg.id)
+                                        chat.toggleReaction(emoji, messageID: msg.id, peerID: peer.id)
                                     }
                                 },
                                 onForwardTrack: { track in
@@ -356,6 +333,11 @@ struct ChatThreadView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
+                }
+                .onAppear {
+                    if let lastID = messages.last?.id {
+                        proxy.scrollTo(lastID, anchor: .bottom)
+                    }
                 }
                 .onChange(of: messages.count) { _, _ in
                     if let lastID = messages.last?.id {
@@ -373,10 +355,10 @@ struct ChatThreadView: View {
                         .fill(theme.accentColor)
                         .frame(width: 3, height: 30)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(reply.effectiveSenderID == api.currentUser?.id ? "Ответ себе" : "Ответ: \(peer.displayName)")
+                        Text(reply.senderID == api.currentUser?.id ? "Ответ себе" : "Ответ: \(peer.displayName)")
                             .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(theme.accentColor)
-                        Text(reply.content.replacingOccurrences(of: "\n", with: " "))
+                        Text(replyPreviewText(reply))
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -399,7 +381,7 @@ struct ChatThreadView: View {
 
             Divider()
 
-            // Панель ввода: выбор трека (текущий / любимые / поиск) + поле + отправка
+            // Панель ввода: выбор трека + поле + отправка
             HStack(spacing: 10) {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -412,7 +394,6 @@ struct ChatThreadView: View {
                         .background(Circle().fill(theme.accentColor.opacity(0.14)))
                 }
                 .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.90))
-                .disabled(isSending)
                 .accessibilityLabel("Прикрепить трек")
 
                 TextField("Сообщение…", text: $draftText, axis: .vertical)
@@ -427,50 +408,43 @@ struct ChatThreadView: View {
                 Button {
                     let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { return }
-                    Task { await send(text: text) }
+                    send(text: text, track: nil)
                 } label: {
-                    Group {
-                        if isSending {
-                            ProgressView().tint(.white).scaleEffect(0.8)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .frame(width: 36, height: 36)
-                    .background(
-                        Circle().fill(
-                            draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? Color.secondary.opacity(0.35)
-                                : theme.accentColor
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            Circle().fill(
+                                draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? Color.secondary.opacity(0.35)
+                                    : theme.accentColor
+                            )
                         )
-                    )
                 }
-                .disabled(isSending || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .background(theme.backgroundColor(in: systemScheme))
         }
         .background(theme.backgroundColor(in: systemScheme).ignoresSafeArea())
-        .navigationTitle(peer.displayName)
+        .navigationTitle(isSelfChat ? "Избранное" : peer.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: AppNavigationRoute.artist(peer)) {
-                    ArtistAvatarView(url: peer.highResAvatarURL, name: peer.displayName, size: 30)
+            if !isSelfChat {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: AppNavigationRoute.artist(peer)) {
+                        ArtistAvatarView(url: peer.highResAvatarURL, name: peer.displayName, size: 30)
+                    }
                 }
             }
         }
         .sheet(isPresented: $showTrackPickerSheet) {
             ChatAttachTrackSheet { chosenTrack in
                 showTrackPickerSheet = false
-                if let url = chosenTrack.permalinkURL, !url.isEmpty {
-                    let prefix = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let composed = prefix.isEmpty ? url : "\(prefix)\n\(url)"
-                    Task { await send(text: composed) }
-                }
+                let caption = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                send(text: caption, track: chosenTrack)
             }
             .preferredColorScheme(theme.themeMode.preferredColorScheme)
             .tint(theme.accentColor)
@@ -480,56 +454,33 @@ struct ChatThreadView: View {
                 .preferredColorScheme(theme.themeMode.preferredColorScheme)
                 .tint(theme.accentColor)
         }
-        .task {
-            await loadMessages(showSpinner: true)
-            await api.markConversationRead(peerID: peer.id)
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled else { break }
-                await loadMessages(showSpinner: false)
-            }
+        .onAppear {
+            chat.openThread(peerID: peer.id)
+        }
+        .onDisappear {
+            chat.closeThread(peerID: peer.id)
         }
     }
 
-    private func shouldShowDayHeader(current: SCMessage, previous: SCMessage?) -> Bool {
+    private func replyPreviewText(_ msg: CloudXChatMessage) -> String {
+        if let tr = msg.track {
+            return msg.text.isEmpty ? "♪ \(tr.title) — \(tr.artist)" : "♪ \(tr.title): \(msg.text)"
+        }
+        return msg.text.replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private func shouldShowDayHeader(current: CloudXChatMessage, previous: CloudXChatMessage?) -> Bool {
         guard let curDate = ChatDateFormatter.parse(current.sentAt) else { return false }
         guard let prev = previous, let prevDate = ChatDateFormatter.parse(prev.sentAt) else { return true }
         return !Calendar.current.isDate(curDate, inSameDayAs: prevDate)
     }
 
-    private func loadMessages(showSpinner: Bool) async {
-        if showSpinner { isLoading = true }
-        do {
-            let fetched = try await api.fetchConversationMessages(peerID: peer.id, conversationID: conversationID)
-            messages = fetched
-            errorMessage = nil
-        } catch {
-            if showSpinner {
-                errorMessage = error.localizedDescription
-            }
-        }
-        if showSpinner { isLoading = false }
-    }
-
-    private func send(text: String) async {
-        guard !isSending else { return }
-        isSending = true
-        errorMessage = nil
-        var finalPayload = text
-        if let reply = replyToMessage {
-            let snippet = String(reply.content.replacingOccurrences(of: "\n", with: " ").prefix(64))
-            finalPayload = "↩︎ «\(snippet)»\n\(text)"
-        }
-        do {
-            let sent = try await api.sendMessage(toPeerID: peer.id, content: finalPayload)
-            draftText = ""
-            replyToMessage = nil
-            messages.append(sent)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } catch {
-            errorMessage = "Не удалось отправить: \(error.localizedDescription)"
-        }
-        isSending = false
+    private func send(text: String, track: SCTrack?) {
+        let replyQuote = replyToMessage.map { String(replyPreviewText($0).prefix(64)) }
+        chat.sendMessage(to: peer, text: text, replyTo: replyQuote, track: track)
+        draftText = ""
+        replyToMessage = nil
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 }
 
@@ -559,7 +510,7 @@ private struct ChatAttachTrackSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if let cur = player.currentTrack, cur.permalinkURL != nil {
+                if let cur = player.currentTrack {
                     Section("Сейчас играет") {
                         pickTrackRow(cur)
                     }
@@ -643,43 +594,58 @@ private struct ChatAttachTrackSheet: View {
     }
 }
 
-// MARK: - Пузырь сообщения + реакции + время + интерактивная карточка трека
+// MARK: - Пузырь сообщения + общие реакции + цитата ответа + время + мгновенная карточка трека
 
 private struct ChatMessageBubble: View {
     @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var theme = ThemeManager.shared
 
-    let message: SCMessage
+    let message: CloudXChatMessage
     let isMine: Bool
-    let reactions: [String]
     let onReply: () -> Void
     let onToggleReaction: (String) -> Void
     let onForwardTrack: (SCTrack) -> Void
 
     private let reactionPalette = ["🔥", "❤️", "👍", "😭", "💀"]
 
+    private var reactionEntries: [(emoji: String, count: Int)] {
+        guard let rx = message.reactions else { return [] }
+        return rx.compactMap { k, v in v.isEmpty ? nil : (k, v.count) }
+            .sorted { $0.emoji < $1.emoji }
+    }
+
     var body: some View {
         HStack {
             if isMine { Spacer(minLength: 40) }
 
             VStack(alignment: isMine ? .trailing : .leading, spacing: 5) {
-                if let scURL = message.extractedSoundCloudURL {
+                if let chatTrack = message.track {
                     ChatTrackCardView(
-                        url: scURL,
+                        chatTrack: chatTrack,
                         isMine: isMine,
                         onForwardTrack: onForwardTrack
                     )
                 }
 
-                let textBody = message.extractedSoundCloudURL != nil
-                    ? message.textWithoutSoundCloudURL
-                    : message.content
+                if !message.text.isEmpty || (message.replyTo?.isEmpty == false) {
+                    VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
+                        if let reply = message.replyTo, !reply.isEmpty {
+                            HStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 1.5)
+                                    .fill(isMine ? Color.white.opacity(0.65) : theme.accentColor)
+                                    .frame(width: 2.5, height: 18)
+                                Text(reply)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(isMine ? Color.white.opacity(0.85) : Color.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
 
-                if !textBody.isEmpty {
-                    VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
-                        Text(textBody)
-                            .font(.system(size: 15))
-                            .foregroundStyle(isMine ? Color.white : Color.primary)
+                        if !message.text.isEmpty {
+                            Text(message.text)
+                                .font(.system(size: 15))
+                                .foregroundStyle(isMine ? Color.white : Color.primary)
+                        }
 
                         if let hhmm = ChatDateFormatter.timeOnly(message.sentAt) {
                             Text(hhmm)
@@ -702,21 +668,28 @@ private struct ChatMessageBubble: View {
                         .padding(.horizontal, 4)
                 }
 
-                if !reactions.isEmpty {
+                if !reactionEntries.isEmpty {
                     HStack(spacing: 4) {
-                        ForEach(reactions, id: \.self) { emoji in
+                        ForEach(reactionEntries, id: \.emoji) { item in
                             Button {
-                                onToggleReaction(emoji)
+                                onToggleReaction(item.emoji)
                             } label: {
-                                Text(emoji)
-                                    .font(.system(size: 13))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        Capsule()
-                                            .fill(theme.cardBackground(in: systemScheme))
-                                            .overlay(Capsule().strokeBorder(theme.accentColor.opacity(0.35), lineWidth: 0.7))
-                                    )
+                                HStack(spacing: 3) {
+                                    Text(item.emoji)
+                                        .font(.system(size: 13))
+                                    if item.count > 1 {
+                                        Text("\(item.count)")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(theme.cardBackground(in: systemScheme))
+                                        .overlay(Capsule().strokeBorder(theme.accentColor.opacity(0.35), lineWidth: 0.7))
+                                )
                             }
                             .buttonStyle(.plain)
                         }
@@ -730,10 +703,12 @@ private struct ChatMessageBubble: View {
                     Label("Ответить", systemImage: "arrowshape.turn.up.left")
                 }
 
-                Button {
-                    UIPasteboard.general.string = message.content
-                } label: {
-                    Label("Скопировать", systemImage: "doc.on.doc")
+                if !message.text.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = message.text
+                    } label: {
+                        Label("Скопировать", systemImage: "doc.on.doc")
+                    }
                 }
 
                 Menu {
@@ -760,156 +735,134 @@ private struct ChatTrackCardView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var theme = ThemeManager.shared
 
-    let url: URL
+    let chatTrack: CloudXChatTrack
     let isMine: Bool
     let onForwardTrack: (SCTrack) -> Void
 
-    @State private var resolvedTrack: SCTrack? = nil
-    @State private var didFailResolve: Bool = false
+    @State private var fullTrack: SCTrack? = nil
+
+    private var effectiveTrack: SCTrack {
+        fullTrack ?? chatTrack.toSCTrack()
+    }
 
     var body: some View {
-        Group {
-            if let track = resolvedTrack {
-                let isCurrent = (player.currentTrack?.id == track.id)
-                let isLiked = api.isTrackLiked(track.id)
+        let track = effectiveTrack
+        let isCurrent = (player.currentTrack?.id == chatTrack.id)
+        let isLiked = api.isTrackLiked(chatTrack.id)
 
-                HStack(spacing: 11) {
-                    Button {
-                        if isCurrent {
-                            player.togglePlayPause()
-                        } else {
-                            player.playTrack(track, in: [track])
-                        }
-                    } label: {
-                        ZStack {
-                            ArtworkImageView(
-                                url: track.highResArtworkURL,
-                                trackId: track.id,
-                                cornerRadius: 9
-                            )
-                            .frame(width: 54, height: 54)
-
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color.black.opacity(isCurrent ? 0.45 : 0.25))
-                                .frame(width: 54, height: 54)
-
-                            Image(systemName: (isCurrent && player.isPlaying) ? "pause.fill" : "play.fill")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
-
-                    NavigationLink(value: AppNavigationRoute.release(.single(track, resolveParentAlbum: true))) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(track.displayTitle)
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-
-                            Text(track.artistName)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-
-                            HStack(spacing: 5) {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(track.formattedDuration)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(theme.accentColor)
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer(minLength: 2)
-
-                    Button {
-                        let willLike = !isLiked
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task {
-                            try? await api.toggleLike(for: track)
-                            player.showToast(
-                                willLike ? "Добавлено в любимые" : "Удалено из любимых",
-                                icon: willLike ? "heart.fill" : "heart.slash"
-                            )
-                        }
-                    } label: {
-                        Image(systemName: isLiked ? "heart.fill" : "heart")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(isLiked ? theme.accentColor : .secondary)
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(10)
-                .frame(maxWidth: 288)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(theme.cardBackground(in: systemScheme))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(
-                                    isMine ? theme.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
-                                    lineWidth: 1
-                                )
-                        )
-                )
-                .contextMenu {
-                    Button {
-                        player.insertNextInQueue(track)
-                    } label: {
-                        Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward")
-                    }
-                    Button {
-                        onForwardTrack(track)
-                    } label: {
-                        Label("Переслать другу…", systemImage: "paperplane.fill")
+        HStack(spacing: 11) {
+            Button {
+                if isCurrent {
+                    player.togglePlayPause()
+                } else {
+                    Task {
+                        let playable = await resolvePlayableTrack()
+                        player.playTrack(playable, in: [playable])
                     }
                 }
-            } else if didFailResolve {
-                Link(destination: url) {
-                    Label(url.absoluteString, systemImage: "link")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .lineLimit(2)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(theme.cardBackground(in: systemScheme))
-                        )
+            } label: {
+                ZStack {
+                    ArtworkImageView(
+                        url: chatTrack.highResArtworkURL,
+                        trackId: chatTrack.id,
+                        cornerRadius: 9
+                    )
+                    .frame(width: 54, height: 54)
+
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.black.opacity(isCurrent ? 0.45 : 0.25))
+                        .frame(width: 54, height: 54)
+
+                    Image(systemName: (isCurrent && player.isPlaying) ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.white)
                 }
-            } else {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .scaleEffect(0.85)
-                    Text("Загружаем трек…")
-                        .font(.system(size: 13))
+            }
+            .buttonStyle(AppleMusicButtonStyle(pressedScale: 0.92))
+
+            NavigationLink(value: AppNavigationRoute.release(.single(track, resolveParentAlbum: true))) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(chatTrack.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(chatTrack.artist)
+                        .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(chatTrack.formattedDuration)
+                            .font(.system(size: 11, weight: .medium))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(theme.accentColor)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 2)
+
+            Button {
+                let willLike = !isLiked
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task {
+                    let resolved = await resolvePlayableTrack()
+                    try? await api.toggleLike(for: resolved)
+                    player.showToast(
+                        willLike ? "Добавлено в любимые" : "Удалено из любимых",
+                        icon: willLike ? "heart.fill" : "heart.slash"
+                    )
+                }
+            } label: {
+                Image(systemName: isLiked ? "heart.fill" : "heart")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isLiked ? theme.accentColor : .secondary)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .frame(maxWidth: 288)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(theme.cardBackground(in: systemScheme))
+                .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(theme.cardBackground(in: systemScheme))
+                        .strokeBorder(
+                            isMine ? theme.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
+                            lineWidth: 1
+                        )
                 )
-            }
-        }
-        .task(id: url.absoluteString) {
-            if let cached = api.resolvedChatTracks[url.absoluteString] {
-                resolvedTrack = cached
-                return
-            }
-            if let track = await api.resolveChatTrack(urlString: url.absoluteString) {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    resolvedTrack = track
+        )
+        .contextMenu {
+            Button {
+                Task {
+                    let resolved = await resolvePlayableTrack()
+                    player.insertNextInQueue(resolved)
                 }
-            } else {
-                didFailResolve = true
+            } label: {
+                Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            Button {
+                onForwardTrack(effectiveTrack)
+            } label: {
+                Label("Переслать другу…", systemImage: "paperplane.fill")
             }
         }
+    }
+
+    private func resolvePlayableTrack() async -> SCTrack {
+        if let fullTrack { return fullTrack }
+        if let url = chatTrack.permalinkURL, !url.isEmpty,
+           let resolved = await api.resolveChatTrack(urlString: url) {
+            fullTrack = resolved
+            return resolved
+        }
+        return chatTrack.toSCTrack()
     }
 }
 
@@ -967,12 +920,13 @@ private enum ChatDateFormatter {
     }
 }
 
-// MARK: - Быстрая отправка трека другу из меню «Поделиться / Отправить в чат»
+// MARK: - Быстрая отправка трека другу из меню «Отправить в чат»
 
 struct ShareTrackToChatSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var systemScheme
     @ObservedObject private var api = SoundCloudAPI.shared
+    @ObservedObject private var chat = CloudXChatManager.shared
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var theme = ThemeManager.shared
 
@@ -982,17 +936,17 @@ struct ShareTrackToChatSheetView: View {
     @State private var searchQuery: String = ""
     @State private var searchResults: [SCUser] = []
     @State private var isSearching: Bool = false
-    @State private var sendingToUserID: Int? = nil
     @State private var sentUserIDs: Set<Int> = []
-    @State private var errorMessage: String? = nil
 
     private var recentPeers: [SCUser] {
         var seen = Set<Int>()
         var list: [SCUser] = []
-        let myID = api.currentUser?.id
-        for conv in api.conversations {
-            if let peer = conv.peerUser(myID: myID), seen.insert(peer.id).inserted {
-                list.append(peer)
+        if let me = api.currentUser, seen.insert(me.id).inserted {
+            list.append(me)
+        }
+        for conv in chat.conversations {
+            if seen.insert(conv.peerID).inserted {
+                list.append(conv.toPeerUser())
             }
         }
         for artist in api.followedArtists where seen.insert(artist.id).inserted {
@@ -1027,15 +981,6 @@ struct ShareTrackToChatSheetView: View {
                     TextField("Добавить комментарий (необязательно)…", text: $commentText)
                 }
                 .listRowBackground(theme.cardBackground(in: systemScheme))
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.red)
-                    }
-                    .listRowBackground(theme.cardBackground(in: systemScheme))
-                }
 
                 if !searchResults.isEmpty {
                     Section("Результаты поиска") {
@@ -1085,51 +1030,59 @@ struct ShareTrackToChatSheetView: View {
                     Button("Закрыть") { dismiss() }
                 }
             }
-            .task {
-                if api.isAuthenticated && api.conversations.isEmpty {
-                    _ = try? await api.fetchConversations()
-                }
+            .onAppear {
+                chat.start()
             }
         }
     }
 
     private func sendContactRow(_ user: SCUser) -> some View {
         let isSent = sentUserIDs.contains(user.id)
-        let isBusy = (sendingToUserID == user.id)
+        let isSelf = (user.id == api.currentUser?.id)
         return HStack(spacing: 12) {
-            ArtistAvatarView(url: user.highResAvatarURL, name: user.displayName, size: 40)
+            if isSelf {
+                ZStack {
+                    Circle()
+                        .fill(theme.accentColor.gradient)
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            } else {
+                ArtistAvatarView(url: user.highResAvatarURL, name: user.displayName, size: 40)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(user.displayName)
+                Text(isSelf ? "Избранное (Заметки)" : user.displayName)
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
-                Text("@\(user.username)")
+                Text(isSelf ? "Синхронизируется с ПК" : "@\(user.username)")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer()
             Button {
-                Task { await sendTrack(to: user) }
+                chat.sendMessage(to: user, text: commentText, replyTo: nil, track: track)
+                sentUserIDs.insert(user.id)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                player.showToast("Отправлено: \(isSelf ? "Избранное" : user.displayName)", icon: "paperplane.fill")
             } label: {
-                Group {
-                    if isBusy {
-                        ProgressView().scaleEffect(0.8)
-                    } else if isSent {
-                        Label("Отправлено", systemImage: "checkmark")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.green)
-                    } else {
-                        Text("Отправить")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(theme.accentColor))
-                    }
+                if isSent {
+                    Label("Отправлено", systemImage: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.green)
+                } else {
+                    Text("Отправить")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(theme.accentColor))
                 }
             }
             .buttonStyle(.plain)
-            .disabled(isBusy || isSent)
+            .disabled(isSent)
         }
     }
 
@@ -1139,25 +1092,5 @@ struct ShareTrackToChatSheetView: View {
         isSearching = true
         searchResults = (try? await api.searchArtists(query: trimmed, limit: 15)) ?? []
         isSearching = false
-    }
-
-    private func sendTrack(to user: SCUser) async {
-        guard let trackURL = track.permalinkURL, !trackURL.isEmpty else {
-            errorMessage = "У этого трека нет ссылки SoundCloud."
-            return
-        }
-        sendingToUserID = user.id
-        errorMessage = nil
-        let comment = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = comment.isEmpty ? trackURL : "\(comment)\n\(trackURL)"
-        do {
-            _ = try await api.sendMessage(toPeerID: user.id, content: payload)
-            sentUserIDs.insert(user.id)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            player.showToast("Отправлено: \(user.displayName)", icon: "paperplane.fill")
-        } catch {
-            errorMessage = "Ошибка отправки: \(error.localizedDescription)"
-        }
-        sendingToUserID = nil
     }
 }

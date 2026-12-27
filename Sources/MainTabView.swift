@@ -211,6 +211,9 @@ struct MainTabView: View {
             guard DemoScreenshotSeeder.activeScene == nil else { return }
             if newPhase == .active {
                 RemoteConnectManager.shared.refreshDiscovery()
+                if !CloudXChatManager.shared.isConnected {
+                    CloudXChatManager.shared.start()
+                }
             } else if newPhase == .background || newPhase == .inactive {
                 player.savePlaybackState()
                 if newPhase == .background {
@@ -221,6 +224,7 @@ struct MainTabView: View {
         .task {
             guard DemoScreenshotSeeder.activeScene == nil else { return }
             RemoteConnectManager.shared.start()
+            CloudXChatManager.shared.start()
             try? await api.bootstrapAllData()
         }
     }

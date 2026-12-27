@@ -38,7 +38,7 @@ struct RemotePCDevice: Identifiable, Equatable {
 
 // MARK: - Лёгкий кодек MQTT v3.1.1 поверх WebSocket (0 внешних зависимостей)
 
-private enum MQTTWire {
+enum MQTTWire {
     static func encodeRemainingLength(_ value: Int) -> [UInt8] {
         var x = value
         var out: [UInt8] = []
