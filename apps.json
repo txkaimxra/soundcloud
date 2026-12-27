@@ -16,12 +16,19 @@
       "iconURL": "https://raw.githubusercontent.com/txkaimxra/soundcloud/main/Resources/AlternateIcons/AppIconMinimal%403x.png",
       "tintColor": "007AFF",
       "category": "entertainment",
-      "version": "2.1.1",
-      "versionDate": "2026-12-27T18:27:03Z",
-      "versionDescription": "Cloud X 2.1.1: fix Saved Messages sync & CONNACK handshake, fix artist card from chat tracks (artist_id + fetchTrackByID), add typing indicator, message delete/clear, PC track picker modal, add-to-queue, date separators & unread badge",
-      "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.1.1/CloudX-2.1.1.ipa",
-      "size": 5159586,
+      "version": "2.1.2",
+      "versionDate": "2026-12-27T18:38:04Z",
+      "versionDescription": "Cloud X 2.1.2: pre-hydrate chat track cards, auto-hydrate incomplete tracks in ReleaseDetailView (resolves parent album), self-heal artist.id <= 0 in ArtistProfileView via searchArtists",
+      "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.1.2/CloudX-2.1.2.ipa",
+      "size": 5167084,
       "versions": [
+        {
+          "version": "2.1.2",
+          "date": "2026-12-27T18:38:04Z",
+          "localizedDescription": "Cloud X 2.1.2: pre-hydrate chat track cards, auto-hydrate incomplete tracks in ReleaseDetailView (resolves parent album), self-heal artist.id <= 0 in ArtistProfileView via searchArtists",
+          "downloadURL": "https://github.com/txkaimxra/soundcloud/releases/download/v2.1.2/CloudX-2.1.2.ipa",
+          "size": 5167084
+        },
         {
           "version": "2.1.1",
           "date": "2026-12-27T18:27:03Z",
