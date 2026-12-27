@@ -162,7 +162,7 @@ final class CloudXChatManager: ObservableObject {
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
-    private var mqttBuffer = Data()
+    private var mqttBuffer: [UInt8] = []
     private var packetCounter: UInt16 = 100
     private var cancellables = Set<AnyCancellable>()
     private var useDirectFirst: Bool = true
@@ -469,9 +469,9 @@ final class CloudXChatManager: ObservableObject {
                     case .string(let s): rawData = Data(s.utf8)
                     @unknown default: continue
                     }
-                    self.mqttBuffer.append(rawData)
-                    let publishes = MQTTWire.drainPackets(from: &self.mqttBuffer)
-                    for pub in publishes {
+                    self.mqttBuffer.append(contentsOf: rawData)
+                    let drained = MQTTWire.drainPackets(from: &self.mqttBuffer)
+                    for pub in drained.publishes {
                         self.handleIncomingPublish(topic: pub.topic, payload: pub.payload)
                     }
                 } catch {
