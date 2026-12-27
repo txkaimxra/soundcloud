@@ -28,6 +28,7 @@ struct ReleaseDetailView: View {
     var onClose: (() -> Void)? = nil
 
     @State private var resolvedAlbum: SCPlaylist?
+    @State private var hydratedTrack: SCTrack?
     @State private var tracks: [SCTrack] = []
     @State private var isLoadingTracks: Bool = false
     @State private var moreAlbums: [SCPlaylist] = []
@@ -40,6 +41,7 @@ struct ReleaseDetailView: View {
     }
 
     private var primaryTrack: SCTrack? {
+        if let hydratedTrack { return hydratedTrack }
         if case .single(let tr, _) = target { return tr }
         return tracks.first
     }
@@ -611,10 +613,25 @@ struct ReleaseDetailView: View {
             // Сразу показываем сингл мгновенно без ожидания сети
             tracks = [tr]
 
-            if let artist = tr.user {
+            // Если трек пришёл из чата/кэша с неполным артистом (user.id <= 0) — догружаем полную карточку трека
+            var effectiveTrack = tr
+            if (tr.user?.id ?? 0) <= 0 {
+                if let full = await api.fetchTrackByID(tr.id) {
+                    hydratedTrack = full
+                    effectiveTrack = full
+                    tracks = [full]
+                } else if let url = tr.permalinkURL, !url.isEmpty,
+                          let resolved = await api.resolveChatTrack(urlString: url) {
+                    hydratedTrack = resolved
+                    effectiveTrack = resolved
+                    tracks = [resolved]
+                }
+            }
+
+            if let artist = effectiveTrack.user, artist.id > 0 {
                 let prof = await api.fetchArtistProfile(artist: artist)
                 if resolveParent, let parent = (prof.albums + prof.epsAndPlaylists).first(where: { pl in
-                    pl.tracks?.contains(where: { $0.id == tr.id }) == true
+                    pl.tracks?.contains(where: { $0.id == effectiveTrack.id }) == true
                 }) {
                     resolvedAlbum = parent
                     if let fullTracks = try? await api.fetchPlaylistTracks(playlistID: parent.id), !fullTracks.isEmpty {

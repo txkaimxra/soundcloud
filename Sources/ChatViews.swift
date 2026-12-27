@@ -926,6 +926,11 @@ private struct ChatTrackCardView: View {
                 Label("Переслать другу…", systemImage: "paperplane.fill")
             }
         }
+        .task(id: chatTrack.id) {
+            if fullTrack == nil {
+                fullTrack = await resolvePlayableTrack()
+            }
+        }
     }
 
     private func resolvePlayableTrack() async -> SCTrack {

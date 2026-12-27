@@ -234,14 +234,26 @@ struct ArtistProfileView: View {
             ActivityShareSheet(items: payload.items)
                 .ignoresSafeArea()
         }
-        .task(id: artist.id) {
-            isStarredLocal = api.followedArtists.contains(where: { $0.id == artist.id })
-            if let cached = api.cachedArtistProfile(userID: artist.id) {
+        .task(id: "\(artist.id)_\(artist.username)") {
+            var targetArtist = artist
+            if targetArtist.id <= 0 {
+                let q = targetArtist.username.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !q.isEmpty, let found = try? await api.searchArtists(query: q, limit: 8) {
+                    if let exact = found.first(where: {
+                        $0.username.caseInsensitiveCompare(q) == .orderedSame ||
+                        $0.displayName.caseInsensitiveCompare(q) == .orderedSame
+                    }) ?? found.first {
+                        targetArtist = exact
+                    }
+                }
+            }
+            isStarredLocal = api.followedArtists.contains(where: { $0.id == targetArtist.id })
+            if targetArtist.id > 0, let cached = api.cachedArtistProfile(userID: targetArtist.id) {
                 profile = cached
                 isLoading = false
             }
-            async let colorTask: Void = extractHeroTint(from: artist.highResAvatarURL)
-            let fetched = await api.fetchArtistProfile(artist: artist)
+            async let colorTask: Void = extractHeroTint(from: targetArtist.highResAvatarURL)
+            let fetched = await api.fetchArtistProfile(artist: targetArtist)
             withAnimation(.easeOut(duration: 0.28)) {
                 profile = fetched
                 isLoading = false
