@@ -20,7 +20,7 @@ settings:
     ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     ENABLE_BITCODE: NO
-    MARKETING_VERSION: "2.0.6"
+    MARKETING_VERSION: "2.0.7"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -59,7 +59,7 @@ targets:
         CFBundleDevelopmentRegion: ru
         CFBundleLocalizations:
           - ru
-        CFBundleShortVersionString: "2.0.6"
+        CFBundleShortVersionString: "2.0.7"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleIcons:
           CFBundlePrimaryIcon:
@@ -98,6 +98,10 @@ targets:
         UIViewControllerBasedStatusBarAppearance: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.scmusic.SCMusic
+            CFBundleURLSchemes:
+              - cloudx
         NSLocalNetworkUsageDescription: "Cloud X ищет ваш компьютер в локальной сети для мгновенного управления музыкой (Cloud X Connect)."
     settings:
       base:

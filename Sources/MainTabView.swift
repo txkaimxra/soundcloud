@@ -206,6 +206,9 @@ struct MainTabView: View {
                 RemoteConnectManager.shared.refreshDiscovery()
             } else if newPhase == .background || newPhase == .inactive {
                 player.savePlaybackState()
+                if newPhase == .background {
+                    player.deactivateAudioSessionIfIdle(immediate: true)
+                }
             }
         }
         .task {

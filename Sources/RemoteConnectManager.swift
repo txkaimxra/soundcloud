@@ -889,7 +889,7 @@ final class RemoteConnectManager: ObservableObject {
 
     private func startRemoteAudioAndHardwareVolume() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? session.setActive(true)
 
         if silentKeepAlivePlayer == nil {
@@ -968,11 +968,13 @@ final class RemoteConnectManager: ObservableObject {
         guard isControllingRemote else { return }
         if isPlaying {
             if silentKeepAlivePlayer?.isPlaying != true {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
                 try? AVAudioSession.sharedInstance().setActive(true)
                 silentKeepAlivePlayer?.play()
             }
         } else {
             silentKeepAlivePlayer?.pause()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
@@ -981,6 +983,7 @@ final class RemoteConnectManager: ObservableObject {
         hwVolumeCancellable = nil
         silentKeepAlivePlayer?.stop()
         silentKeepAlivePlayer = nil
+        AudioPlayerManager.shared.deactivateAudioSessionIfIdle(immediate: true)
     }
 
     // MARK: - Переключение звука (Handoff iPhone ↔ ПК) и отправка команд

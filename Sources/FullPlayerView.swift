@@ -199,7 +199,6 @@ struct FullPlayerView: View {
                         .padding(.top, 16)
                         .padding(.bottom, max(16, safeBottom + 6))
                 }
-                .compositingGroup()
                 .offset(y: max(0, dismissDragOffset))
 
                 // Плавающий стеклянный тост обратной связи
@@ -1638,7 +1637,7 @@ private struct AnimatedMeshPlayerBackground: View {
     let isPlaying: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 16.0, paused: !isPlaying)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let dx1 = Float(sin(t * 0.24) * 0.15)
             let dy1 = Float(cos(t * 0.19) * 0.13)

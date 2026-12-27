@@ -493,6 +493,7 @@ final class AudioPlayerManager: ObservableObject {
     private var radioFetchTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var bufferingWatchdogTask: Task<Void, Never>?
+    private var idleAudioDeactivateTask: Task<Void, Never>?
 
     private var isCrossfading: Bool = false
     private var consecutiveSkippedTracks: Int = 0
@@ -648,9 +649,12 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func ensureEngineRunning() -> Bool {
+        idleAudioDeactivateTask?.cancel()
+        idleAudioDeactivateTask = nil
         configureDSPEngine()
         if !audioEngine.isRunning {
             do {
+                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
                 try AVAudioSession.sharedInstance().setActive(true)
                 try audioEngine.start()
             } catch {
@@ -941,6 +945,9 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
         cancelSleepFadeAndRestoreVolume()
+        idleAudioDeactivateTask?.cancel()
+        idleAudioDeactivateTask = nil
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         applySpeedAndPitchSettings()
 
@@ -994,12 +1001,48 @@ final class AudioPlayerManager: ObservableObject {
         } else if isUsingDSPEngine {
             deckA.pause()
             deckB.pause()
+            if audioEngine.isRunning {
+                audioEngine.pause()
+            }
         } else {
             avPlayer.pause()
         }
         isPlaying = false
         updateNowPlayingInfo()
         savePlaybackState()
+        scheduleIdleAudioSessionDeactivation()
+    }
+
+    /// Освобождает AVAudioSession в простое, чтобы Telegram (голосовые/кружки), Камера и звонки не конфликтовали с фоновым Cloud X.
+    func deactivateAudioSessionIfIdle(immediate: Bool = false) {
+        idleAudioDeactivateTask?.cancel()
+        idleAudioDeactivateTask = nil
+
+        let performDeactivate = { [weak self] in
+            guard let self else { return }
+            guard !self.isPlaying, !RemoteConnectManager.shared.isControllingRemote else { return }
+            if self.audioEngine.isRunning {
+                self.deckA.pause()
+                self.deckB.pause()
+                self.audioEngine.stop()
+            }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+
+        if immediate {
+            performDeactivate()
+        } else {
+            scheduleIdleAudioSessionDeactivation()
+        }
+    }
+
+    private func scheduleIdleAudioSessionDeactivation() {
+        idleAudioDeactivateTask?.cancel()
+        idleAudioDeactivateTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.deactivateAudioSessionIfIdle(immediate: true)
+        }
     }
 
     func playNextTrack(autoTriggered: Bool = false) {
@@ -2130,6 +2173,9 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
 
+        idleAudioDeactivateTask?.cancel()
+        idleAudioDeactivateTask = nil
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         avPlayer.volume = masterFadeMultiplier
         avPlayer.automaticallyWaitsToMinimizeStalling = true
@@ -2198,8 +2244,8 @@ final class AudioPlayerManager: ObservableObject {
     private func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true)
+            // Регистрируем политику .longFormAudio (правильная привязка Dynamic Island / Now Playing) и НЕ активируем сессию до реального старта звука
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         } catch {
             // Игнорируем на симуляторе без аудиоустройства
         }
@@ -2490,8 +2536,8 @@ final class AudioPlayerManager: ObservableObject {
                 case .began:
                     self.wasPlayingBeforeInterruption = self.isPlaying
                     self.pause()
+                    self.deactivateAudioSessionIfIdle(immediate: true)
                 case .ended:
-                    try? AVAudioSession.sharedInstance().setActive(true)
                     let shouldResume: Bool
                     if let optValue = info[AVAudioSessionInterruptionOptionKey] as? UInt {
                         let options = AVAudioSession.InterruptionOptions(rawValue: optValue)
@@ -2501,6 +2547,8 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     if shouldResume && self.wasPlayingBeforeInterruption {
                         self.wasPlayingBeforeInterruption = false
+                        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+                        try? AVAudioSession.sharedInstance().setActive(true)
                         if self.isUsingDSPEngine && !self.audioEngine.isRunning {
                             self.reconfigureAndRestartDSPEngine(
                                 resumeAt: self.pendingSeekTime ?? self.currentTime,
@@ -2533,11 +2581,11 @@ final class AudioPlayerManager: ObservableObject {
                 self.refreshOutputRouteName()
                 if reason == .oldDeviceUnavailable {
                     self.pause()
-                } else if self.isUsingDSPEngine && self.activeAudioFile != nil {
-                    let shouldKeepPlaying = self.isPlaying
+                } else if self.isPlaying && self.isUsingDSPEngine && self.activeAudioFile != nil {
+                    // Перезапускаем DSP-движок ТОЛЬКО если музыка реально играет — в паузе не перехватываем аудио у Telegram/Камеры!
                     let resumeAt = self.pendingSeekTime ?? self.currentTime
                     if !self.audioEngine.isRunning || reason == .newDeviceAvailable || reason == .routeConfigurationChange || reason == .override {
-                        self.reconfigureAndRestartDSPEngine(resumeAt: resumeAt, shouldPlay: shouldKeepPlaying)
+                        self.reconfigureAndRestartDSPEngine(resumeAt: resumeAt, shouldPlay: true)
                     }
                 }
             }
@@ -2551,10 +2599,9 @@ final class AudioPlayerManager: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshOutputRouteName()
-                if self.isUsingDSPEngine, self.activeAudioFile != nil {
-                    let wasPlaying = self.isPlaying
+                if self.isPlaying && self.isUsingDSPEngine, self.activeAudioFile != nil {
                     let resumeAt = self.pendingSeekTime ?? self.currentTime
-                    self.reconfigureAndRestartDSPEngine(resumeAt: resumeAt, shouldPlay: wasPlaying)
+                    self.reconfigureAndRestartDSPEngine(resumeAt: resumeAt, shouldPlay: true)
                 }
             }
         }

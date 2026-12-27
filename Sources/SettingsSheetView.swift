@@ -1099,7 +1099,7 @@ private struct AboutSettingsSubView: View {
                 HStack {
                     Text("Дата выпуска")
                     Spacer()
-                    Text("22 декабря 2026")
+                    Text("27 декабря 2026")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1128,7 +1128,7 @@ private struct AboutSettingsSubView: View {
 
 private extension Bundle {
     var cloudXVersionString: String {
-        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.6"
+        (infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.7"
     }
 
     var cloudXBuildString: String {

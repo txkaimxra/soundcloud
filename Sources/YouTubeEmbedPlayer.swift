@@ -575,7 +575,7 @@ final class YouTubeEmbedPlayer: NSObject, ObservableObject, WKScriptMessageHandl
             return
         }
 
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
 
         isActiveSession = true
